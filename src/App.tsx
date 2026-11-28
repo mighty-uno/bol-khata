@@ -60,6 +60,9 @@ import type {
   SupportedLang,
 } from './types/domain';
 
+/** Set to true to show the Live Voice-to-Ledger Pipeline Trace panel again. */
+const SHOW_PIPELINE_TRACE = false;
+
 const SUPPORTED_LANGS: Array<{ code: SupportedLang; label: string }> = [
   { code: 'hi-IN', label: 'हिन्दी / Hinglish (hi-IN)' },
   { code: 'en-IN', label: 'English India (en-IN)' },
@@ -1307,8 +1310,8 @@ export default function App() {
           )}
         </section>
 
-        {/* Live 4-Stage Pipeline Visualizer */}
-        <PipelineVisualizer trace={latestTrace} />
+        {/* Live 4-Stage Pipeline Visualizer (hidden for now; toggle SHOW_PIPELINE_TRACE) */}
+        {SHOW_PIPELINE_TRACE && <PipelineVisualizer trace={latestTrace} />}
 
         {/* Proactive Insights Strip */}
         {insights.length > 0 && (
