@@ -22,6 +22,13 @@ npm run build    # Type-check and build production bundle
    - `LLM_API_KEY` = your Groq API key (used server-side by `api/groq-extract.ts` and `api/groq-stt.ts`).
 3. Deploy — HTTPS is enabled automatically so PWA installation, Chrome Web Speech API, and offline Service Worker work out of the box.
 
+## Run with Docker
+```bash
+# Put LLM_API_KEY=<your Groq key> in src/.env or .env (optional; app works offline without it)
+docker compose up --build        # → http://localhost:8080  (change with BOL_KHATA_PORT=xxxx)
+```
+The image builds the app, then runs `server/index.mjs`, a server with no dependencies that serves `dist/` and mounts the same `api/*.ts` handlers Vercel uses. The key is read at runtime and never baked into the image. The microphone, PWA install and service worker need **HTTPS or localhost**, so put an HTTPS reverse proxy in front when using it from other devices.
+
 ## Key Modules
 - `src/engine/sttProvider.ts` — `STTProvider` interface (`WebSpeechSTTProvider` primary with Chrome real-time `interimResults`, plus `WhisperSTTProvider` and `SimulatedSTTProvider`)
 - `src/engine/dialectDetector.ts` — Real-time Indian language & regional dialect detector (Hindi, Hinglish, Bhojpuri, Marathi, Tamil/Tanglish, Bengali/Banglish, Indian English)
