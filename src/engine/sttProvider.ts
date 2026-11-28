@@ -1,0 +1,427 @@
+import type { STTProvider, STTResult, SupportedLang } from '../types/domain';
+
+interface SpeechRecognitionEventLike {
+  resultIndex?: number;
+  results: {
+    length: number;
+    [index: number]: {
+      isFinal: boolean;
+      [altIndex: number]: {
+        transcript: string;
+        confidence: number;
+      };
+    };
+  };
+}
+
+interface SpeechRecognitionErrorEventLike {
+  error: string;
+  message?: string;
+}
+
+interface SpeechRecognitionLike {
+  lang: string;
+  continuous: boolean;
+  interimResults: boolean;
+  maxAlternatives: number;
+  onresult: ((event: SpeechRecognitionEventLike) => void) | null;
+  onerror: ((event: SpeechRecognitionErrorEventLike) => void) | null;
+  onend: (() => void) | null;
+  start(): void;
+  stop(): void;
+  abort(): void;
+}
+
+type SpeechRecognitionCtor = new () => SpeechRecognitionLike;
+
+/**
+ * Primary Chrome-based Web Speech API provider (`SpeechRecognition` / `webkitSpeechRecognition`).
+ * Configured with `interimResults = true` so transcripts stream in real time as the user speaks,
+ * defaulting to `hi-IN` (natively captures Hinglish well) with runtime language switching.
+ * Hardened against timeouts, empty noise transcripts, and unhandled rejections.
+ */
+export class WebSpeechSTTProvider implements STTProvider {
+  readonly name = 'ChromeWebSpeechAPI';
+  private lang: SupportedLang;
+  private recognition: SpeechRecognitionLike | null = null;
+  private isListening = false;
+  private isContinuousMode = false;
+  private manualStop = false;
+  private accumulatedPrefix = '';
+  private lastTranscript = '';
+  private deliveredFinal = false;
+
+  constructor(defaultLang: SupportedLang = 'hi-IN') {
+    this.lang = defaultLang;
+  }
+
+  private getConstructor(): SpeechRecognitionCtor | null {
+    if (typeof window === 'undefined') return null;
+    const win = window as unknown as {
+      SpeechRecognition?: SpeechRecognitionCtor;
+      webkitSpeechRecognition?: SpeechRecognitionCtor;
+    };
+    return win.SpeechRecognition ?? win.webkitSpeechRecognition ?? null;
+  }
+
+  isSupported(): boolean {
+    return this.getConstructor() !== null;
+  }
+
+  setLanguage(lang: SupportedLang): void {
+    this.lang = lang;
+    if (this.recognition) {
+      this.recognition.lang = lang;
+    }
+  }
+
+  getLanguage(): SupportedLang {
+    return this.lang;
+  }
+
+  async start(callbacks: {
+    onResult: (result: STTResult) => void;
+    onError: (error: string) => void;
+    onEnd: () => void;
+    continuous?: boolean;
+  }): Promise<void> {
+    const Ctor = this.getConstructor();
+    if (!Ctor) {
+      callbacks.onError(
+        'Chrome Web Speech API is not supported in this browser. Please use Google Chrome / Edge.',
+      );
+      callbacks.onEnd();
+      return;
+    }
+
+    try {
+      this.stop();
+      this.isContinuousMode = Boolean(callbacks.continuous);
+      this.manualStop = false;
+      this.accumulatedPrefix = '';
+      this.lastTranscript = '';
+      this.deliveredFinal = false;
+
+      const launchSession = () => {
+        const rec = new Ctor();
+        rec.lang = this.lang;
+        rec.continuous = this.isContinuousMode;
+        rec.interimResults = true;
+        rec.maxAlternatives = 5;
+
+        rec.onresult = (event) => {
+          try {
+            let finalText = '';
+            let interimText = '';
+            let bestConfidence = 0.9;
+
+            for (let i = 0; i < event.results.length; i++) {
+              const res = event.results[i];
+              const alt = res?.[0];
+              if (!alt?.transcript) continue;
+              if (typeof alt.confidence === 'number' && alt.confidence > 0) {
+                bestConfidence = alt.confidence;
+              }
+              if (res.isFinal) {
+                finalText += `${alt.transcript} `;
+              } else {
+                interimText += alt.transcript;
+              }
+            }
+
+            const sessionCombined = `${finalText}${interimText}`.replace(/\s+/g, ' ').trim();
+            const fullTranscript = `${this.accumulatedPrefix} ${sessionCombined}`
+              .replace(/\s+/g, ' ')
+              .trim();
+            if (!fullTranscript) return;
+
+            this.lastTranscript = fullTranscript;
+
+            // In continuous Hold-to-Talk mode, keep streaming as interim until user releases the button (stop())
+            const isFinalEmission =
+              !this.isContinuousMode &&
+              finalText.trim().length > 0 &&
+              interimText.trim().length === 0;
+
+            if (isFinalEmission) {
+              this.deliveredFinal = true;
+            }
+
+            callbacks.onResult({
+              transcript: fullTranscript,
+              confidence: bestConfidence,
+              isFinal: isFinalEmission,
+              lang: this.lang,
+            });
+          } catch {
+            callbacks.onError('Speech result parsing error.');
+          }
+        };
+
+        rec.onerror = (event) => {
+          const code = event?.error ?? 'unknown';
+          // In continuous Hold-to-Talk mode, ignore transient no-speech timeouts while button is held
+          if (this.isContinuousMode && !this.manualStop && code === 'no-speech') {
+            return;
+          }
+          this.isListening = false;
+          if (code === 'no-speech') {
+            callbacks.onError('Koi awaaz nahi sunai di (timeout). Dubara bolein.');
+          } else if (code === 'not-allowed') {
+            callbacks.onError('Microphone permission denied. Please allow mic in Chrome.');
+          } else if (code !== 'aborted') {
+            callbacks.onError(`Speech recognition error: ${code}`);
+          }
+        };
+
+        rec.onend = () => {
+          // If user is still holding the button in continuous mode, seamlessly restart and keep accumulating
+          if (this.isContinuousMode && !this.manualStop) {
+            this.accumulatedPrefix = this.lastTranscript;
+            try {
+              launchSession();
+              return;
+            } catch {
+              // Fall through to finalize
+            }
+          }
+
+          this.isListening = false;
+          if (!this.deliveredFinal && this.lastTranscript.trim().length > 0) {
+            this.deliveredFinal = true;
+            callbacks.onResult({
+              transcript: this.lastTranscript.trim(),
+              confidence: 0.9,
+              isFinal: true,
+              lang: this.lang,
+            });
+          }
+          callbacks.onEnd();
+        };
+
+        this.recognition = rec;
+        this.isListening = true;
+        rec.start();
+      };
+
+      launchSession();
+    } catch (err) {
+      this.isListening = false;
+      callbacks.onError(err instanceof Error ? err.message : 'Failed to start Chrome speech recognition');
+      callbacks.onEnd();
+    }
+  }
+
+  stop(): void {
+    this.manualStop = true;
+    if (this.recognition && this.isListening) {
+      try {
+        this.recognition.stop();
+      } catch {
+        // Ignore already-stopped errors
+      }
+    }
+    this.isListening = false;
+  }
+}
+
+export interface WhisperConfig {
+  endpointUrl: string;
+  apiKey?: string;
+  model?: 'whisper-large-v3' | 'indic-whisper' | string;
+}
+
+/**
+ * Fallback/Noisy-shop STTProvider ready to plug into open-source Whisper
+ * (`whisper-large-v3` / `indic-whisper`) via Groq or a local HTTP endpoint.
+ */
+export class WhisperSTTProvider implements STTProvider {
+  readonly name = 'WhisperSTT';
+  private lang: SupportedLang;
+  private config: WhisperConfig;
+  private mediaRecorder: MediaRecorder | null = null;
+  private activeStream: MediaStream | null = null;
+
+  constructor(config: WhisperConfig, defaultLang: SupportedLang = 'hi-IN') {
+    this.config = {
+      model: 'whisper-large-v3',
+      ...config,
+    };
+    this.lang = defaultLang;
+  }
+
+  isSupported(): boolean {
+    return (
+      typeof navigator !== 'undefined' &&
+      typeof navigator.mediaDevices?.getUserMedia === 'function' &&
+      typeof MediaRecorder !== 'undefined'
+    );
+  }
+
+  setLanguage(lang: SupportedLang): void {
+    this.lang = lang;
+  }
+
+  getLanguage(): SupportedLang {
+    return this.lang;
+  }
+
+  async transcribeBlob(audioBlob: Blob): Promise<STTResult> {
+    const formData = new FormData();
+    formData.append('file', audioBlob, 'audio.webm');
+    formData.append('model', this.config.model ?? 'whisper-large-v3');
+    formData.append('language', this.lang.split('-')[0]);
+    formData.append(
+      'prompt',
+      'Indian Kirana shop ledger in Hindi and Hinglish: kirana ki dukaan, udhar, jama, khata, rupaye, kilo, chini, atta, chawal, dal, tel, baaki, hisaab.',
+    );
+
+    const headers: Record<string, string> = {};
+    if (this.config.apiKey) {
+      headers['Authorization'] = `Bearer ${this.config.apiKey}`;
+    }
+
+    const res = await fetch(this.config.endpointUrl, {
+      method: 'POST',
+      headers,
+      body: formData,
+    });
+
+    if (!res.ok) {
+      throw new Error(`Whisper endpoint returned HTTP ${res.status}`);
+    }
+
+    const data = (await res.json()) as { text?: string };
+    return {
+      transcript: (data.text ?? '').trim(),
+      confidence: 0.95,
+      isFinal: true,
+      lang: this.lang,
+    };
+  }
+
+  async start(callbacks: {
+    onResult: (result: STTResult) => void;
+    onError: (error: string) => void;
+    onEnd: () => void;
+  }): Promise<void> {
+    if (!this.isSupported()) {
+      callbacks.onError('MediaRecorder not supported in this environment.');
+      callbacks.onEnd();
+      return;
+    }
+
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      this.activeStream = stream;
+      const chunks: BlobPart[] = [];
+      const recorder = new MediaRecorder(stream);
+      this.mediaRecorder = recorder;
+
+      recorder.ondataavailable = (ev) => {
+        if (ev.data.size > 0) chunks.push(ev.data);
+      };
+
+      recorder.onstop = async () => {
+        try {
+          const blob = new Blob(chunks, { type: 'audio/webm' });
+          const result = await this.transcribeBlob(blob);
+          if (!result.transcript) {
+            callbacks.onError('Empty transcription returned from Whisper.');
+          } else {
+            callbacks.onResult(result);
+          }
+        } catch (err) {
+          callbacks.onError(err instanceof Error ? err.message : 'Whisper transcription failed');
+        } finally {
+          this.cleanupStream();
+          callbacks.onEnd();
+        }
+      };
+
+      recorder.start();
+    } catch (err) {
+      this.cleanupStream();
+      callbacks.onError(err instanceof Error ? err.message : 'Microphone access failed');
+      callbacks.onEnd();
+    }
+  }
+
+  stop(): void {
+    if (this.mediaRecorder && this.mediaRecorder.state !== 'inactive') {
+      try {
+        this.mediaRecorder.stop();
+      } catch {
+        this.cleanupStream();
+      }
+    }
+  }
+
+  private cleanupStream(): void {
+    if (this.activeStream) {
+      for (const track of this.activeStream.getTracks()) {
+        track.stop();
+      }
+      this.activeStream = null;
+    }
+  }
+}
+
+/**
+ * Deterministic STTProvider for Hackathon Demo Mode and automated tests.
+ */
+export class SimulatedSTTProvider implements STTProvider {
+  readonly name = 'SimulatedSTT';
+  private lang: SupportedLang;
+  private activeCallbacks: {
+    onResult: (result: STTResult) => void;
+    onError: (error: string) => void;
+    onEnd: () => void;
+  } | null = null;
+
+  constructor(defaultLang: SupportedLang = 'hi-IN') {
+    this.lang = defaultLang;
+  }
+
+  isSupported(): boolean {
+    return true;
+  }
+
+  setLanguage(lang: SupportedLang): void {
+    this.lang = lang;
+  }
+
+  getLanguage(): SupportedLang {
+    return this.lang;
+  }
+
+  async start(callbacks: {
+    onResult: (result: STTResult) => void;
+    onError: (error: string) => void;
+    onEnd: () => void;
+  }): Promise<void> {
+    this.activeCallbacks = callbacks;
+  }
+
+  emitTranscript(transcript: string, confidence = 0.95): void {
+    if (!this.activeCallbacks) return;
+    const clean = transcript.trim();
+    if (!clean) {
+      this.activeCallbacks.onError('Empty transcript ignored.');
+      this.activeCallbacks.onEnd();
+      return;
+    }
+    this.activeCallbacks.onResult({
+      transcript: clean,
+      confidence,
+      isFinal: true,
+      lang: this.lang,
+    });
+    this.activeCallbacks.onEnd();
+  }
+
+  stop(): void {
+    this.activeCallbacks?.onEnd();
+    this.activeCallbacks = null;
+  }
+}
