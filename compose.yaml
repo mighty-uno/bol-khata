@@ -1,0 +1,36 @@
+# Bol Khata: production-like container.
+#   docker compose up --build        -> http://localhost:8080
+#
+# The Groq key (LLM_API_KEY) is read at runtime from src/.env or .env (both
+# gitignored and excluded from the image). Without it the app still works
+# fully offline; only the LLM fallback and Groq Whisper STT are disabled.
+#
+# Note: browsers only allow the microphone, PWA install and service worker on
+# HTTPS or localhost. To use it from a phone on your network, put an HTTPS
+# reverse proxy (Caddy, Traefik, a tunnel, etc.) in front of this port.
+
+services:
+  bol-khata:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: bol-khata:latest
+    container_name: bol-khata
+    ports:
+      - "${BOL_KHATA_PORT:-8080}:3000"
+    env_file:
+      - path: ./src/.env
+        required: false
+      - path: ./.env
+        required: false
+    environment:
+      NODE_ENV: production
+      PORT: "3000"
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL

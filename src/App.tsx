@@ -6,12 +6,14 @@ import {
   Download,
   Mic,
   MicOff,
+  Moon,
   Package,
   QrCode,
   RefreshCw,
   Send,
   ShieldCheck,
   SlidersHorizontal,
+  Sun,
   UserPlus,
   Users,
   Volume2,
@@ -28,6 +30,7 @@ import { ReminderQueue } from './components/ReminderQueue';
 import { SplashAndOnboarding } from './components/SplashAndOnboarding';
 import { UserProfilesTable } from './components/UserProfilesTable';
 import { VoiceWaveBar } from './components/VoiceWaveBar';
+import { applyTheme, getInitialTheme, type Theme } from './theme';
 import {
   detectLanguageAndDialect,
   type DialectDetectionResult,
@@ -92,6 +95,12 @@ export default function App() {
   const [detectedDialect, setDetectedDialect] = useState<DialectDetectionResult | null>(null);
   const [isOffline, setIsOffline] = useState(false);
   const [muted, setMuted] = useState(false);
+  const [theme, setTheme] = useState<Theme>(getInitialTheme);
+  const toggleTheme = () => {
+    const next: Theme = theme === 'dark' ? 'light' : 'dark';
+    setTheme(next);
+    applyTheme(next);
+  };
   const [manualInput, setManualInput] = useState('');
   const [statusBanner, setStatusBanner] = useState<string>('');
   const [activeTab, setActiveTab] = useState<'ledger' | 'profiles' | 'reminders' | 'stock'>('ledger');
@@ -893,6 +902,16 @@ export default function App() {
 
             <button
               type="button"
+              onClick={toggleTheme}
+              className="rounded-lg border border-slate-300 bg-white p-1.5 text-slate-700 hover:bg-slate-100"
+              title={theme === 'dark' ? 'Switch to Light Mode' : 'Switch to Dark Mode'}
+              aria-label={theme === 'dark' ? 'Switch to Light Mode' : 'Switch to Dark Mode'}
+            >
+              {theme === 'dark' ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
+            </button>
+
+            <button
+              type="button"
               onClick={() => {
                 const next = !muted;
                 setMuted(next);
@@ -950,6 +969,14 @@ export default function App() {
               </select>
             </div>
             <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={toggleTheme}
+                className="flex flex-1 items-center justify-center gap-1.5 rounded-xl border border-slate-300 bg-white py-2 text-xs font-semibold text-slate-700"
+              >
+                {theme === 'dark' ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
+                {theme === 'dark' ? 'Light Mode' : 'Dark Mode'}
+              </button>
               <button
                 type="button"
                 onClick={() => {
