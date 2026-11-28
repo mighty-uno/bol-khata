@@ -120,6 +120,41 @@ function detectIntent(cleaned: string, awaitingConfirmation: boolean): IntentTyp
     return 'CUSTOMER_SELF_INQUIRY';
   }
 
+  // List of all users with pending money to be received
+  if (
+    /\b(list|all\s+users|sabhi|sab\s+ka|kin\s+logon|kis\s+kis|kaun\s+kaun|dikhao|show\s+me)\b/i.test(
+      lower,
+    ) &&
+    /\b(pending|baaki|baki|udhar|udhaar|receive|received|receivable|lene|paisa|paise|money|due|dues)\b/i.test(
+      lower,
+    )
+  ) {
+    return 'PENDING_USERS_INQUIRY';
+  }
+
+  // Period / Date-range summary (last month, last year, this month, specific date/month/year)
+  if (
+    /\b(last\s+month|pichle\s+mahine|this\s+month|is\s+mahine|last\s+year|pichle\s+saal|this\s+year|is\s+saal|last\s+week|pichle\s+hafte|yesterday|january|february|march|april|may|june|july|august|september|october|november|december|jan|feb|mar|apr|jun|jul|aug|sep|sept|oct|nov|dec|\d{4}-\d{1,2}-\d{1,2}|\d{1,2}[/-]\d{1,2}[/-]\d{2,4}|\b20\d{2}\b)\b/i.test(
+      lower,
+    ) &&
+    /\b(credit|debit|sale|sales|udhar|udhaar|jama|received|hisaab|hisab|summary|report|bikri|total|kitna|batao|tell|show|dikhao|amount|transactions?)\b/i.test(
+      lower,
+    )
+  ) {
+    return 'PERIOD_SUMMARY_INQUIRY';
+  }
+
+  // Today's credit, debit, sale, received & overall summary
+  if (
+    (/\b(aaj|today|todays|today's|overall)\b/i.test(lower) &&
+      /\b(credit|debit|sale|sales|jama|received|get|got|overall|poora\s+hisaab|pura\s+hisab|summary|report|bikri|aaya|mila)\b/i.test(
+        lower,
+      )) ||
+    (/\b(credit)\b/i.test(lower) && /\b(debit)\b/i.test(lower))
+  ) {
+    return 'TODAY_SUMMARY_INQUIRY';
+  }
+
   // Today's total udhar inquiry
   if (/\b(aaj|today)\b.*\b(kitna|total)\b.*\b(udhar|udhaar)\b/i.test(lower)) {
     return 'TODAY_UDHAR_INQUIRY';

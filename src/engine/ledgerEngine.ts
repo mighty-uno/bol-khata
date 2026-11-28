@@ -436,19 +436,120 @@ export class LedgerEngine {
   }
 
   getTodayUdharTotal(now: Date = new Date()): number {
+    return this.getTodaySummary(now).todayUdhar;
+  }
+
+  getTodaySummary(now: Date = new Date()): {
+    todayUdhar: number;
+    todayJama: number;
+    todayNet: number;
+    todayCount: number;
+  } {
     const y = now.getFullYear();
     const m = now.getMonth();
     const d = now.getDate();
 
-    let total = 0;
+    let todayUdhar = 0;
+    let todayJama = 0;
+    let todayCount = 0;
     for (const entry of this.state.entries) {
-      if (entry.type !== 'UDHAR') continue;
       const dt = new Date(entry.timestamp);
       if (dt.getFullYear() === y && dt.getMonth() === m && dt.getDate() === d) {
-        total += entry.amount;
+        todayCount += 1;
+        if (entry.type === 'UDHAR') todayUdhar += entry.amount;
+        else todayJama += entry.amount;
       }
     }
-    return Math.round(total * 100) / 100;
+    const u = Math.round(todayUdhar * 100) / 100;
+    const j = Math.round(todayJama * 100) / 100;
+    return {
+      todayUdhar: u,
+      todayJama: j,
+      todayNet: Math.round((u - j) * 100) / 100,
+      todayCount,
+    };
+  }
+
+  getPeriodSummary(
+    start: Date,
+    end: Date,
+  ): {
+    udharTotal: number;
+    jamaTotal: number;
+    net: number;
+    entryCount: number;
+    entries: LedgerEntry[];
+  } {
+    const startMs = start.getTime();
+    const endMs = end.getTime();
+    let udharTotal = 0;
+    let jamaTotal = 0;
+    const matched: LedgerEntry[] = [];
+
+    for (const entry of this.state.entries) {
+      const t = new Date(entry.timestamp).getTime();
+      if (t >= startMs && t <= endMs) {
+        matched.push(entry);
+        if (entry.type === 'UDHAR') udharTotal += entry.amount;
+        else jamaTotal += entry.amount;
+      }
+    }
+
+    const u = Math.round(udharTotal * 100) / 100;
+    const j = Math.round(jamaTotal * 100) / 100;
+    return {
+      udharTotal: u,
+      jamaTotal: j,
+      net: Math.round((u - j) * 100) / 100,
+      entryCount: matched.length,
+      entries: matched,
+    };
+  }
+
+  getOverallSummary(): {
+    totalUdharAllTime: number;
+    totalJamaAllTime: number;
+    overallReceivable: number;
+    overallWeOwe: number;
+    overallNet: number;
+  } {
+    let totalUdharAllTime = 0;
+    let totalJamaAllTime = 0;
+    for (const entry of this.state.entries) {
+      if (entry.type === 'UDHAR') totalUdharAllTime += entry.amount;
+      else totalJamaAllTime += entry.amount;
+    }
+
+    let overallReceivable = 0;
+    let overallWeOwe = 0;
+    for (const c of this.state.customers) {
+      const bal = this.getCustomerBalance(c.id);
+      if (bal > 0) overallReceivable += bal;
+      else if (bal < 0) overallWeOwe += Math.abs(bal);
+    }
+
+    return {
+      totalUdharAllTime: Math.round(totalUdharAllTime * 100) / 100,
+      totalJamaAllTime: Math.round(totalJamaAllTime * 100) / 100,
+      overallReceivable: Math.round(overallReceivable * 100) / 100,
+      overallWeOwe: Math.round(overallWeOwe * 100) / 100,
+      overallNet: Math.round((overallReceivable - overallWeOwe) * 100) / 100,
+    };
+  }
+
+  getPendingReceivableCustomers(now: Date = new Date()): Array<{
+    customer: Customer;
+    balance: number;
+    daysOverdue: number;
+  }> {
+    return this.state.customers
+      .map((customer) => ({
+        customer,
+        balance: this.getCustomerBalance(customer.id),
+        daysOverdue: this.getOldestUnpaidUdharDays(customer.id, now),
+      }))
+      .filter((item) => item.balance > 0)
+      .sort((a, b) => b.balance - a.balance);
   }
 
   getLastPayment(customerId: string): LedgerEntry | null {

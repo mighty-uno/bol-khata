@@ -128,7 +128,7 @@ export default function App() {
   const pendingDraftRef = useRef<ParsedIntent | null>(null);
   pendingDraftRef.current = pendingDraft;
   const startMicRef = useRef<(() => Promise<void>) | null>(null);
-  const handleTranscriptRef = useRef<(transcript: string) => Promise<void>>(async () => {});
+  const handleTranscriptRef = useRef<(transcript: string) => Promise<void>>(async () => { });
   const [latestTrace, setLatestTrace] = useState<PipelineTrace | null>(null);
   const [queryCard, setQueryCard] = useState<QueryCardResponse | null>(null);
   const [insights, setInsights] = useState<InsightAlert[]>([]);
@@ -337,13 +337,13 @@ export default function App() {
           setLatestTrace((prev) =>
             prev
               ? {
-                  ...prev,
-                  ledgerHash: 'NOT_COMMITTED',
-                  ttsConfirmation: {
-                    spokenText: 'Theek hai, entry cancel kar di gayi hai.',
-                    status: 'REJECTED',
-                  },
-                }
+                ...prev,
+                ledgerHash: 'NOT_COMMITTED',
+                ttsConfirmation: {
+                  spokenText: 'Theek hai, entry cancel kar di gayi hai.',
+                  status: 'REJECTED',
+                },
+              }
               : prev,
           );
           setStatusBanner('Entry cancelled by shopkeeper.');
@@ -372,12 +372,12 @@ export default function App() {
             setLatestTrace((prev) =>
               prev
                 ? {
-                    ...prev,
-                    ttsConfirmation: {
-                      spokenText: confirmText,
-                      status: 'AWAITING_CONFIRMATION',
-                    },
-                  }
+                  ...prev,
+                  ttsConfirmation: {
+                    spokenText: confirmText,
+                    status: 'AWAITING_CONFIRMATION',
+                  },
+                }
                 : prev,
             );
             await ttsRef.current.speak(confirmText, lang);
@@ -413,12 +413,12 @@ export default function App() {
             setLatestTrace((prev) =>
               prev
                 ? {
-                    ...prev,
-                    ttsConfirmation: {
-                      spokenText: confirmText,
-                      status: 'AWAITING_CONFIRMATION',
-                    },
-                  }
+                  ...prev,
+                  ttsConfirmation: {
+                    spokenText: confirmText,
+                    status: 'AWAITING_CONFIRMATION',
+                  },
+                }
                 : prev,
             );
             await ttsRef.current.speak(confirmText, lang);
@@ -497,10 +497,13 @@ export default function App() {
         return;
       }
 
-      // 4. Voice Queries (Balance, Today's Udhar, Last Payment)
+      // 4. Voice Queries (Balance, Today's Udhar, Today/Period Summary, Pending Users List, Last Payment)
       if (
         parsed.intent === 'BALANCE_INQUIRY' ||
         parsed.intent === 'TODAY_UDHAR_INQUIRY' ||
+        parsed.intent === 'TODAY_SUMMARY_INQUIRY' ||
+        parsed.intent === 'PERIOD_SUMMARY_INQUIRY' ||
+        parsed.intent === 'PENDING_USERS_INQUIRY' ||
         parsed.intent === 'LAST_PAYMENT_INQUIRY'
       ) {
         if (parsed.action === 'DISAMBIGUATE' || parsed.action === 'UNKNOWN') {
@@ -508,7 +511,10 @@ export default function App() {
           void ttsRef.current.speak(trace.ttsConfirmation.spokenText, lang);
           return;
         }
-        const resp = executeVoiceQuery(parsed, ledger, { lang });
+        const resp = executeVoiceQuery(parsed, ledger, {
+          lang,
+          dialect: ledger.getStoreProfile()?.detectedDialect,
+        });
         setQueryCard(resp);
         setLatestTrace({
           ...trace,
@@ -1212,18 +1218,91 @@ export default function App() {
                 <button
                   type="button"
                   onClick={() => setQueryCard(null)}
-                  className="text-xs text-emerald-700 hover:underline"
+                  className="text-xs font-semibold text-emerald-700 hover:underline"
                 >
                   Close
                 </button>
               </div>
-              <div className="mt-1 text-3xl font-extrabold text-emerald-950">
+              <div className="mt-1 text-2xl font-extrabold text-emerald-950 sm:text-3xl">
                 {queryCard.primaryValue}
               </div>
               <p className="mt-1 text-sm font-medium text-emerald-900">
                 {queryCard.spokenMessage}
               </p>
               <p className="mt-0.5 text-xs text-emerald-700">{queryCard.subtitle}</p>
+
+              {/* Today & Overall Credit/Debit Summary Grid */}
+              {queryCard.summaryStats && (
+                <div className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-4">
+                  <div className="rounded-lg border border-emerald-200 bg-white p-2.5">
+                    <div className="text-[10px] font-bold uppercase text-slate-500">
+                      {queryCard.periodLabel ? `${queryCard.periodLabel} Credit` : 'Today Sale / Credit'}
+                    </div>
+                    <div className="mt-0.5 text-base font-extrabold text-rose-700">
+                      ₹{queryCard.summaryStats.todayUdhar.toLocaleString('en-IN')}
+                    </div>
+                  </div>
+                  <div className="rounded-lg border border-emerald-200 bg-white p-2.5">
+                    <div className="text-[10px] font-bold uppercase text-slate-500">
+                      {queryCard.periodLabel ? `${queryCard.periodLabel} Received` : 'Today Received'}
+                    </div>
+                    <div className="mt-0.5 text-base font-extrabold text-emerald-700">
+                      ₹{queryCard.summaryStats.todayJama.toLocaleString('en-IN')}
+                    </div>
+                  </div>
+                  <div className="rounded-lg border border-emerald-200 bg-white p-2.5">
+                    <div className="text-[10px] font-bold uppercase text-slate-500">
+                      Overall Receivable
+                    </div>
+                    <div className="mt-0.5 text-base font-extrabold text-indigo-700">
+                      ₹{queryCard.summaryStats.overallReceivable.toLocaleString('en-IN')}
+                    </div>
+                  </div>
+                  <div className="rounded-lg border border-emerald-200 bg-white p-2.5">
+                    <div className="text-[10px] font-bold uppercase text-slate-500">
+                      Advances We Owe
+                    </div>
+                    <div className="mt-0.5 text-base font-extrabold text-amber-700">
+                      ₹{queryCard.summaryStats.overallWeOwe.toLocaleString('en-IN')}
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {/* Pending Receivables Users List */}
+              {queryCard.pendingCustomers && queryCard.pendingCustomers.length > 0 && (
+                <div className="mt-3 max-h-60 space-y-2 overflow-y-auto">
+                  {queryCard.pendingCustomers.map(({ customer, balance, daysOverdue }) => (
+                    <div
+                      key={customer.id}
+                      className="flex items-center justify-between rounded-lg border border-emerald-200 bg-white px-3 py-2 text-xs"
+                    >
+                      <div>
+                        <div className="font-bold text-slate-900">{customer.name}</div>
+                        <div className="text-[11px] text-slate-500">
+                          {[customer.fatherOrSpouseName, customer.addressOrLandmark, `${daysOverdue}d`]
+                            .filter(Boolean)
+                            .join(' • ')}
+                        </div>
+                      </div>
+                      <div className="text-right">
+                        <div className="text-sm font-extrabold text-rose-700">
+                          ₹{balance.toLocaleString('en-IN')}
+                        </div>
+                        {customer.optInReminders && customer.phone && !customer.promisedPayDate && (
+                          <button
+                            type="button"
+                            onClick={() => handleDraftReminderForCustomer(customer.id)}
+                            className="text-[10px] font-bold text-indigo-600 hover:underline"
+                          >
+                            Draft Reminder
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
           )}
         </section>
@@ -1392,10 +1471,16 @@ export default function App() {
                           </div>
                           <div className="text-right">
                             <div
-                              className={`text-sm font-extrabold ${bal > 0 ? 'text-rose-700' : 'text-emerald-700'
+                              className={`text-sm font-extrabold ${bal > 0
+                                ? 'text-rose-700'
+                                : bal < 0
+                                  ? 'text-indigo-700'
+                                  : 'text-emerald-700'
                                 }`}
                             >
-                              ₹{bal.toLocaleString('en-IN')}
+                              {bal < 0
+                                ? `We Owe ₹${Math.abs(bal).toLocaleString('en-IN')}`
+                                : `₹${bal.toLocaleString('en-IN')}`}
                             </div>
                             {bal > 0 && c.optInReminders && !c.promisedPayDate && (
                               <button
@@ -1552,11 +1637,10 @@ export default function App() {
               setShowCustomerView(false);
               setActiveTab('ledger');
             }}
-            className={`flex flex-col items-center justify-center gap-0.5 rounded-xl py-1.5 text-[10px] font-bold ${
-              activeTab === 'ledger' && !showAddProfileModal && !showCustomerView
-                ? 'text-indigo-600'
-                : 'text-slate-500'
-            }`}
+            className={`flex flex-col items-center justify-center gap-0.5 rounded-xl py-1.5 text-[10px] font-bold ${activeTab === 'ledger' && !showAddProfileModal && !showCustomerView
+              ? 'text-indigo-600'
+              : 'text-slate-500'
+              }`}
           >
             <BookOpen className="h-5 w-5" />
             <span>Ledger</span>
@@ -1569,9 +1653,8 @@ export default function App() {
               setShowCustomerView(false);
               setActiveTab('profiles');
             }}
-            className={`flex flex-col items-center justify-center gap-0.5 rounded-xl py-1.5 text-[10px] font-bold ${
-              activeTab === 'profiles' || showAddProfileModal ? 'text-indigo-600' : 'text-slate-500'
-            }`}
+            className={`flex flex-col items-center justify-center gap-0.5 rounded-xl py-1.5 text-[10px] font-bold ${activeTab === 'profiles' || showAddProfileModal ? 'text-indigo-600' : 'text-slate-500'
+              }`}
           >
             <Users className="h-5 w-5" />
             <span>Profiles</span>
@@ -1587,11 +1670,10 @@ export default function App() {
               onContextMenu={(e) => e.preventDefault()}
               aria-label="Global Voice Button (Tap or Hold)"
               title="Tap to speak or Hold continuously to fill the current screen"
-              className={`-mt-6 flex h-14 w-14 select-none touch-none items-center justify-center rounded-full shadow-lg transition active:scale-95 ${
-                isListening
-                  ? 'animate-pulse bg-rose-600 text-white ring-4 ring-rose-200'
-                  : 'bg-indigo-600 text-white ring-4 ring-white hover:bg-indigo-700'
-              }`}
+              className={`-mt-6 flex h-14 w-14 select-none touch-none items-center justify-center rounded-full shadow-lg transition active:scale-95 ${isListening
+                ? 'animate-pulse bg-rose-600 text-white ring-4 ring-rose-200'
+                : 'bg-indigo-600 text-white ring-4 ring-white hover:bg-indigo-700'
+                }`}
             >
               {isListening ? <MicOff className="h-6 w-6" /> : <Mic className="h-6 w-6" />}
             </button>
@@ -1617,11 +1699,10 @@ export default function App() {
               setShowCustomerView(false);
               setActiveTab('reminders');
             }}
-            className={`relative flex flex-col items-center justify-center gap-0.5 rounded-xl py-1.5 text-[10px] font-bold ${
-              activeTab === 'reminders' && !showAddProfileModal && !showCustomerView
-                ? 'text-indigo-600'
-                : 'text-slate-500'
-            }`}
+            className={`relative flex flex-col items-center justify-center gap-0.5 rounded-xl py-1.5 text-[10px] font-bold ${activeTab === 'reminders' && !showAddProfileModal && !showCustomerView
+              ? 'text-indigo-600'
+              : 'text-slate-500'
+              }`}
           >
             <Bell className="h-5 w-5" />
             {pendingReminderCount > 0 && (
@@ -1639,11 +1720,10 @@ export default function App() {
               setShowCustomerView(false);
               setActiveTab('stock');
             }}
-            className={`flex flex-col items-center justify-center gap-0.5 rounded-xl py-1.5 text-[10px] font-bold ${
-              activeTab === 'stock' && !showAddProfileModal && !showCustomerView
-                ? 'text-indigo-600'
-                : 'text-slate-500'
-            }`}
+            className={`flex flex-col items-center justify-center gap-0.5 rounded-xl py-1.5 text-[10px] font-bold ${activeTab === 'stock' && !showAddProfileModal && !showCustomerView
+              ? 'text-indigo-600'
+              : 'text-slate-500'
+              }`}
           >
             <Package className="h-5 w-5" />
             <span>Stock</span>
