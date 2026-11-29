@@ -156,11 +156,21 @@ export interface ParsedItem {
   candidates?: EntityCandidate<Product>[];
 }
 
+/** A slang phrase rewritten to a canonical keyword (see engine/slangLexicon.ts) */
+export interface SlangReplacementEvent {
+  phrase: string;
+  canonical: string;
+  meaning: 'JAMA' | 'UDHAR' | 'BALANCE' | 'CUSTOM';
+  lang: string;
+  source: 'builtin' | 'custom';
+}
+
 export interface ParsedIntent {
   intent: IntentType;
   rawTranscript: string;
   cleanedTranscript: string;
   retractions: RetractionEvent[];
+  slangReplacements?: SlangReplacementEvent[];
   customerMatch: FumbleMatchResult<Customer> | null;
   customerName?: string;
   items: ParsedItem[];
@@ -188,6 +198,7 @@ export interface PipelineTrace {
   fumbleFix: {
     cleanedTranscript: string;
     retractions: RetractionEvent[];
+    slangReplacements?: SlangReplacementEvent[];
     customerMatchSummary: string;
     itemMatchSummary: string;
     confidence: number;

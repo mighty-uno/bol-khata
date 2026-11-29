@@ -16,6 +16,7 @@ import {
   resolveRetractions,
 } from './fumbleResolver';
 import type { LLMFallbackProvider } from './llmFallback';
+import { canonicalizeSlang, type SlangEntry } from './slangLexicon';
 import { buildConfirmationPrompt, parseConfirmationResponse } from './voiceConfirm';
 
 export interface PipelineOptions {
@@ -29,6 +30,8 @@ export interface PipelineOptions {
   conversation?: ConversationContext;
   isOnline?: () => boolean;
   onQueueOfflineLlm?: (transcript: string) => void;
+  /** Override the slang lexicon (built-ins + shopkeeper's custom slang by default) */
+  slangLexicon?: SlangEntry[];
 }
 
 const STOP_WORDS = new Set([
@@ -92,6 +95,9 @@ const STOP_WORDS = new Set([
   'please',
   'bhai',
   'ji',
+  'mujhe',
+  'mujhko',
+  'muje',
 ]);
 
 const COREF_PRONOUN_REGEX =
@@ -308,7 +314,12 @@ export async function runSpeechPipeline(
   options: PipelineOptions,
 ): Promise<{ parsed: ParsedIntent; trace: PipelineTrace }> {
   const safeRaw = (rawTranscript ?? '').trim();
-  const retractionRes = resolveRetractions(safeRaw);
+  // Slang → canonical keywords first ("लौटाए" → "diye", "chadha do" → "udhar likho")
+  const slangRes = canonicalizeSlang(safeRaw, options.slangLexicon);
+  const slangReplacements = slangRes.replacements;
+  // Send the slang-resolved text to the LLM too, so custom slang the model has never seen still works
+  const llmInput = slangReplacements.length > 0 ? slangRes.text : safeRaw;
+  const retractionRes = resolveRetractions(slangRes.text);
   const cleaned = retractionRes.cleaned;
 
   let intent = detectIntent(cleaned, Boolean(options.awaitingConfirmation));
@@ -336,7 +347,7 @@ export async function runSpeechPipeline(
     intent !== 'CONFIRM_NO';
 
   if (shouldUseGroqPrimary && options.llmFallback) {
-    const groqOut = await options.llmFallback.extractStructuredIntent(safeRaw, {
+    const groqOut = await options.llmFallback.extractStructuredIntent(llmInput, {
       customers: options.customers,
       products: options.products,
       conversation: options.conversation,
@@ -537,7 +548,7 @@ export async function runSpeechPipeline(
           disambiguationPrompt =
             'Internet band hai (Offline Mode). Local phonetic match nahi mila — request queue kar di gayi hai, kripya saaf bolein.';
         } else if (options.llmFallback && !usedLlmFallback) {
-          const llmRes = await options.llmFallback.extractStructuredIntent(safeRaw, {
+          const llmRes = await options.llmFallback.extractStructuredIntent(llmInput, {
             customers: options.customers,
             products: options.products,
             conversation: options.conversation,
@@ -578,6 +589,7 @@ export async function runSpeechPipeline(
         rawTranscript: safeRaw,
         cleanedTranscript: cleaned,
         retractions: retractionRes.retractions,
+        slangReplacements,
         customerMatch,
         customerName,
         items,
@@ -635,6 +647,7 @@ export async function runSpeechPipeline(
         fumbleFix: {
           cleanedTranscript: cleaned,
           retractions: retractionRes.retractions,
+          slangReplacements,
           customerMatchSummary: customerMatch
             ? `${customerMatch.query} -> ${customerMatch.bestMatch?.entity.name ?? 'None'} (${Math.round(
               customerMatch.confidence * 100,

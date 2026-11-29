@@ -50,6 +50,11 @@ export function PipelineVisualizer({ trace }: PipelineVisualizerProps) {
           <p className="text-xs font-medium text-slate-800">
             Clean: <span className="text-indigo-900">"{trace.fumbleFix.cleanedTranscript}"</span>
           </p>
+          {(trace.fumbleFix.slangReplacements?.length ?? 0) > 0 && (
+            <div className="mt-1 rounded bg-emerald-100 px-1.5 py-0.5 text-[11px] font-medium text-emerald-900">
+              Slang: {trace.fumbleFix.slangReplacements!.map((s) => `"${s.phrase}" → "${s.canonical}" (${s.meaning})`).join('; ')}
+            </div>
+          )}
           {trace.fumbleFix.retractions.length > 0 && (
             <div className="mt-1 rounded bg-amber-100 px-1.5 py-0.5 text-[11px] font-medium text-amber-900">
               Retracted: {trace.fumbleFix.retractions.map((r) => `"${r.retractedFragment}" → "${r.replacementFragment}"`).join('; ')}
