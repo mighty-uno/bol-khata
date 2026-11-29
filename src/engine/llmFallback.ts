@@ -2,6 +2,10 @@ import type { Customer, LLMStructuredOutput, Product, SupportedLang } from '../t
 
 export interface GroqSpeechAnalysis {
   correctedTranscript: string;
+  /** Transcript written in the true native script of the detected language (e.g. हिन्दी, বাংলা, தமிழ், मराठी) */
+  nativeTranscript: string;
+  /** Transcript written in clean English / Roman letters (e.g. "Ami tomake bhalobashi", "Meri kirana ki dukaan hai") */
+  romanTranscript: string;
   language: string;
   languageCode: SupportedLang;
   dialect: string;
@@ -27,6 +31,8 @@ const SPEECH_ANALYSIS_SCHEMA = {
     additionalProperties: false,
     properties: {
       correctedTranscript: { type: 'string' },
+      nativeTranscript: { type: 'string' },
+      romanTranscript: { type: 'string' },
       language: { type: 'string' },
       languageCode: {
         type: 'string',
@@ -39,6 +45,8 @@ const SPEECH_ANALYSIS_SCHEMA = {
     },
     required: [
       'correctedTranscript',
+      'nativeTranscript',
+      'romanTranscript',
       'language',
       'languageCode',
       'dialect',
@@ -308,10 +316,11 @@ export class GroqGptOssProvider implements LLMFallbackProvider {
               'NEVER assume the language is Hindi just because the transcript uses Devanagari script! Always identify the language and dialect strictly from the SPOKEN WORDS, VOCABULARY, and GRAMMAR.',
               'Given a raw browser speech-to-text transcript:',
               '1. Semantically correct obvious Kirana/shop ASR errors in context (e.g., "kiran ki dukan" -> "kirana ki dukan") while preserving real customer names and intent.',
-              '2. Identify the true spoken language, closest SupportedLang code (hi-IN, en-IN, mr-IN, ta-IN, bn-IN), and regional dialect (e.g., "Bengali", "Banglish", "Marathi", "Bhojpuri / Purvanchali", "Tamil", "Tanglish", "Hinglish", "Indian English").',
-              '3. Write `confirmationPrompt`: a short, friendly, natural confirmation question asking if this detected language/dialect is correct, written in the EXACT SAME DIALECT the user spoke (e.g., Bengali: "Apni Bangla bolchen, eta ki thik ache? Haan ba Naa bolun.", Bhojpuri: "Raua Bhojpuri bolat bani, ka ee sahi ba? Haan ya Naa boli.", Marathi: "Tumchi bhasha Marathi aahe, he barobar aahe ka?").',
-              '4. Write `registrationPrompt`: a short, warm prompt in the EXACT SAME DIALECT asking the shopkeeper for their store name, owner name, and mobile number to register their khata (e.g., Bengali: "Apnar dokaner naam, apnar naam ar mobile number bolun.", Bhojpuri: "Apan dukaan ke naam, apan naam aur mobile number batayi.", Marathi: "Tumchya dukanache naav, tumche naav ani mobile number sanga.").',
-              '5. Return ONLY strict JSON matching the schema.',
+              '2. Provide BOTH `nativeTranscript` (in the TRUE native script of the detected language — e.g., Bengali script "আমি তোমাকে ভালোবাসি", Devanagari "मेरी किराना की दुकान है", Tamil "எவ்வளவு பாக்கி உள்ளது", Marathi "माझं किती बाकी आहे") AND `romanTranscript` (clean English/Roman transliteration — e.g., "Ami tomake bhalobashi", "Meri kirana ki dukaan hai").',
+              '3. Identify the true spoken language, closest SupportedLang code (hi-IN, en-IN, mr-IN, ta-IN, bn-IN), and regional dialect (e.g., "Bengali", "Banglish", "Marathi", "Bhojpuri / Purvanchali", "Tamil", "Tanglish", "Hinglish", "Indian English").',
+              '4. Write `confirmationPrompt`: a short, friendly, natural confirmation question asking if this detected language/dialect is correct, written in the EXACT SAME DIALECT the user spoke (e.g., Bengali: "Apni Bangla bolchen, eta ki thik ache? Haan ba Naa bolun.", Bhojpuri: "Raua Bhojpuri bolat bani, ka ee sahi ba? Haan ya Naa boli.", Marathi: "Tumchi bhasha Marathi aahe, he barobar aahe ka?").',
+              '5. Write `registrationPrompt`: a short, warm prompt in the EXACT SAME DIALECT asking the shopkeeper for their store name, owner name, and mobile number to register their khata (e.g., Bengali: "Apnar dokaner naam, apnar naam ar mobile number bolun.", Bhojpuri: "Apan dukaan ke naam, apan naam aur mobile number batayi.", Marathi: "Tumchya dukanache naav, tumche naav ani mobile number sanga.").',
+              '6. Return ONLY strict JSON matching the schema.',
             ].join('\n'),
           },
           {
@@ -343,6 +352,8 @@ export class GroqGptOssProvider implements LLMFallbackProvider {
 
       return {
         correctedTranscript: parsed.correctedTranscript.trim(),
+        nativeTranscript: parsed.nativeTranscript?.trim() || parsed.correctedTranscript.trim(),
+        romanTranscript: parsed.romanTranscript?.trim() || parsed.correctedTranscript.trim(),
         language: parsed.language ?? 'Hindi / Hinglish',
         languageCode: parsed.languageCode,
         dialect: parsed.dialect ?? 'Hinglish',
@@ -361,9 +372,12 @@ export class GroqGptOssProvider implements LLMFallbackProvider {
 
   /**
    * Extracts store registration details (shopName, ownerName, phone, cityOrArea)
-   * from natural voice speech in any Indian dialect using Groq `openai/gpt-oss-20b`.
+   * from natural voice speech in the user's selected language using Groq `openai/gpt-oss-20b`.
    */
-  async extractRegistrationDetails(transcript: string): Promise<GroqRegistrationExtraction | null> {
+  async extractRegistrationDetails(
+    transcript: string,
+    selectedLang: SupportedLang = 'hi-IN',
+  ): Promise<GroqRegistrationExtraction | null> {
     const clean = transcript.trim();
     if (!clean) return null;
 
@@ -381,8 +395,7 @@ export class GroqGptOssProvider implements LLMFallbackProvider {
         messages: [
           {
             role: 'system',
-            content:
-              'Extract Indian Kirana store registration details from spoken Hindi/Hinglish/regional dialect text into strict JSON: shopName, ownerName, phone (digits only), cityOrArea. Return null for any field not mentioned.',
+            content: `Extract Indian Kirana store registration details from spoken text (user's selected language: ${selectedLang}) into strict JSON: shopName, ownerName, phone (digits only), cityOrArea. Keep names clean and faithful to the user's selected language (${selectedLang}). Return null for any field not mentioned.`,
           },
           {
             role: 'user',

@@ -109,23 +109,101 @@ export function parseConfirmationResponse(transcript: string): ConfirmationDecis
 }
 
 /**
- * Generates the spoken Hindi/Hinglish confirmation prompt read back via TTS.
- * Example: "Sajal ke naam 2 kilo Chini, 90 rupaye udhar likh dun? Haan ya Naa bolein."
+ * Generates the spoken confirmation prompt read back via TTS in the user's locked selected language.
+ * Default (`hi-IN`): "Sajal ke naam 2 kilo Chini, 90 rupaye udhar likh dun? Haan ya Naa bolein."
  */
-export function buildConfirmationPrompt(parsed: ParsedIntent): string {
+export function buildConfirmationPrompt(
+  parsed: ParsedIntent,
+  lang: SupportedLang = 'hi-IN',
+): string {
   const name = parsed.customerName ?? parsed.customerMatch?.bestMatch?.entity.name ?? 'Customer';
   const itemText =
     parsed.items.length > 0
       ? parsed.items.map((it) => `${it.quantity} ${it.unit} ${it.productName}`).join(', ')
       : '';
-  const amountText = typeof parsed.amount === 'number' && parsed.amount > 0 ? `${parsed.amount} rupaye` : '';
+  const amtNum = typeof parsed.amount === 'number' && parsed.amount > 0 ? parsed.amount : 0;
 
+  if (lang === 'en-IN') {
+    const amountText = amtNum > 0 ? `${amtNum} rupees` : '';
+    if (parsed.intent === 'RECORD_JAMA') {
+      return `Record ${amountText} payment received from ${name}? Say Yes or No.`;
+    }
+    const parts = [itemText, amountText].filter(Boolean).join(', ');
+    return `Record ${parts} credit for ${name}? Say Yes or No.`;
+  }
+
+  if (lang === 'mr-IN') {
+    const amountText = amtNum > 0 ? `${amtNum} rupaye` : '';
+    if (parsed.intent === 'RECORD_JAMA') {
+      return `${name} chya khatyat ${amountText} jama lihu ka? Ho ki Nahi bola.`;
+    }
+    const parts = [itemText, amountText].filter(Boolean).join(', ');
+    return `${name} chya navavar ${parts} udhari lihu ka? Ho ki Nahi bola.`;
+  }
+
+  if (lang === 'ta-IN') {
+    const amountText = amtNum > 0 ? `${amtNum} rubai` : '';
+    if (parsed.intent === 'RECORD_JAMA') {
+      return `${name} kanakkil ${amountText} varavu ezhuthava? Aam allathu Illai sollunga.`;
+    }
+    const parts = [itemText, amountText].filter(Boolean).join(', ');
+    return `${name} peyaril ${parts} kadan ezhuthava? Aam allathu Illai sollunga.`;
+  }
+
+  if (lang === 'bn-IN') {
+    const amountText = amtNum > 0 ? `${amtNum} taka` : '';
+    if (parsed.intent === 'RECORD_JAMA') {
+      return `${name} er khatay ${amountText} joma likhbo? Haan ba Naa bolun.`;
+    }
+    const parts = [itemText, amountText].filter(Boolean).join(', ');
+    return `${name} er name ${parts} baki likhbo? Haan ba Naa bolun.`;
+  }
+
+  // Default: hi-IN
+  const amountText = amtNum > 0 ? `${amtNum} rupaye` : '';
   if (parsed.intent === 'RECORD_JAMA') {
     return `${name} ke khate mein ${amountText} jama likh dun? Haan ya Naa bolein.`;
   }
-
   const parts = [itemText, amountText].filter(Boolean).join(', ');
   return `${name} ke naam ${parts} udhar likh dun? Haan ya Naa bolein.`;
+}
+
+export function buildLocalizedFeedback(
+  kind: 'ENTRY_SAVED' | 'ENTRY_CANCELLED',
+  lang: SupportedLang,
+  params?: { name?: string; amount?: number; type?: 'UDHAR' | 'JAMA' },
+): string {
+  const name = params?.name ?? 'Customer';
+  const amt = params?.amount ?? 0;
+  const isUdhar = params?.type !== 'JAMA';
+
+  if (kind === 'ENTRY_CANCELLED') {
+    switch (lang) {
+      case 'en-IN':
+        return 'Okay, the entry has been cancelled.';
+      case 'mr-IN':
+        return 'Thik aahe, entry radda keli aahe.';
+      case 'ta-IN':
+        return 'Sari, pathivu rathu seyyappattathu.';
+      case 'bn-IN':
+        return 'Thik ache, entry batil kora hoyeche.';
+      default:
+        return 'Theek hai, entry cancel kar di gayi hai.';
+    }
+  }
+
+  switch (lang) {
+    case 'en-IN':
+      return `${amt} rupees ${isUdhar ? 'credit' : 'payment'} has been recorded for ${name}.`;
+    case 'mr-IN':
+      return `${name} chya khatyat ${amt} rupaye ${isUdhar ? 'udhari' : 'jama'} nond zali aahe.`;
+    case 'ta-IN':
+      return `${name} kanakkil ${amt} rubai ${isUdhar ? 'kadan' : 'varavu'} pathivu seyyappattathu.`;
+    case 'bn-IN':
+      return `${name} er khatay ${amt} taka ${isUdhar ? 'baki' : 'joma'} likha hoyeche.`;
+    default:
+      return `${name} ke khate mein ${amt} rupaye ${isUdhar ? 'udhar' : 'jama'} darj ho gaya.`;
+  }
 }
 
 /**

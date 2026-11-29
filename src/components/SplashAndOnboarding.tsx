@@ -189,6 +189,8 @@ export function SplashAndOnboarding({
   const [phase, setPhase] = useState<'splash' | 'voice_lang' | 'register'>('splash');
   const [isListening, setIsListening] = useState(false);
   const [sampleText, setSampleText] = useState('');
+  const [nativeSampleText, setNativeSampleText] = useState('');
+  const [romanSampleText, setRomanSampleText] = useState('');
   const [isInterim, setIsInterim] = useState(false);
   const [speechError, setSpeechError] = useState('');
   const [detected, setDetected] = useState<DialectDetectionResult | null>(null);
@@ -198,7 +200,13 @@ export function SplashAndOnboarding({
   const [awaitingLangConfirm, setAwaitingLangConfirm] = useState(false);
   const [analyzing, setAnalyzing] = useState(false);
   const [isListeningReg, setIsListeningReg] = useState(false);
+  const [isHoldingReg, setIsHoldingReg] = useState(false);
   const [regTranscript, setRegTranscript] = useState('');
+  const [regIsInterim, setRegIsInterim] = useState(false);
+  const regHoldTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const regHoldingRef = useRef(false);
+  const regDownAtRef = useRef(0);
+  const regWasListeningOnDownRef = useRef(false);
 
   // Store registration fields
   const [shopName, setShopName] = useState('');
@@ -264,6 +272,8 @@ export function SplashAndOnboarding({
       const ai = await groq.analyzeSpeechAndDialect(rawText);
       if (ai) {
         setSampleText(ai.correctedTranscript);
+        setNativeSampleText(ai.nativeTranscript);
+        setRomanSampleText(ai.romanTranscript);
         setSelectedLang(ai.languageCode);
         finalDialect = {
           language: ai.language,
@@ -541,10 +551,13 @@ export function SplashAndOnboarding({
             </span>
           </div>
 
-          {/* Live Wave Animation + Real-Time Transcript + Dialect Badge */}
+          {/* Live Wave Animation + Real-Time Native & Roman Transcript + Dialect Badge */}
           <VoiceWaveBar
             isListening={isListening}
             liveTranscript={sampleText}
+            nativeTranscript={nativeSampleText}
+            romanTranscript={romanSampleText}
+            activeLang={selectedLang}
             isInterim={isInterim}
             detectedDialect={detected}
           />
@@ -647,40 +660,98 @@ export function SplashAndOnboarding({
     );
   }
 
-  const handleVoiceFillRegistration = async () => {
-    if (isListeningReg) {
-      stt.stop();
-      setIsListeningReg(false);
-      return;
-    }
-
+  const startRegListening = async (continuous: boolean) => {
     stt.setLanguage(selectedLang);
     setIsListeningReg(true);
+    setIsHoldingReg(continuous);
+    setRegIsInterim(true);
     setRegTranscript('');
     setFormError('');
 
     await stt.start({
+      continuous,
       onResult: (res) => {
         setRegTranscript(res.transcript);
         if (res.isFinal) {
           setIsListeningReg(false);
-          void groq.extractRegistrationDetails(res.transcript).then((ext) => {
+          setIsHoldingReg(false);
+          setRegIsInterim(false);
+          void groq.extractRegistrationDetails(res.transcript, selectedLang).then((ext) => {
             if (!ext) return;
             if (ext.shopName) setShopName(ext.shopName);
             if (ext.ownerName) setOwnerName(ext.ownerName);
             if (ext.phone) setPhone(ext.phone);
             if (ext.cityOrArea) setCityOrArea(ext.cityOrArea);
           });
+        } else {
+          setRegIsInterim(true);
         }
       },
       onError: (err) => {
         setIsListeningReg(false);
+        setIsHoldingReg(false);
+        setRegIsInterim(false);
         setFormError(err);
       },
       onEnd: () => {
         setIsListeningReg(false);
+        setIsHoldingReg(false);
+        setRegIsInterim(false);
       },
     });
+  };
+
+  /**
+   * Step 2 Voice Button: supports BOTH quick tap AND continuous press-and-hold!
+   * Starts synchronously on pointerDown for mobile compatibility.
+   */
+  const handleRegPointerDown = () => {
+    regDownAtRef.current = Date.now();
+    regWasListeningOnDownRef.current = isListeningReg;
+    if (isListeningReg) {
+      stt.stop();
+      setIsListeningReg(false);
+      setIsHoldingReg(false);
+      setRegIsInterim(false);
+      return;
+    }
+
+    ttsRef.current.cancel();
+    regHoldingRef.current = false;
+    void startRegListening(true);
+
+    regHoldTimerRef.current = setTimeout(() => {
+      regHoldingRef.current = true;
+      setIsHoldingReg(true);
+    }, 350);
+  };
+
+  const handleRegPointerUp = () => {
+    if (regHoldTimerRef.current) {
+      clearTimeout(regHoldTimerRef.current);
+      regHoldTimerRef.current = null;
+    }
+    if (regWasListeningOnDownRef.current) {
+      regWasListeningOnDownRef.current = false;
+      return;
+    }
+    if (regHoldingRef.current || Date.now() - regDownAtRef.current >= 350) {
+      regHoldingRef.current = false;
+      setIsHoldingReg(false);
+      stt.stop();
+    }
+  };
+
+  const handleRegPointerCancel = () => {
+    if (regHoldTimerRef.current) {
+      clearTimeout(regHoldTimerRef.current);
+      regHoldTimerRef.current = null;
+    }
+    if (regHoldingRef.current) {
+      regHoldingRef.current = false;
+      setIsHoldingReg(false);
+      stt.stop();
+    }
   };
 
   // ── PHASE 2B: STORE / SHOPKEEPER REGISTRATION (IN CONFIRMED DIALECT) ──
@@ -720,25 +791,34 @@ export function SplashAndOnboarding({
           </button>
         </div>
 
-        {/* Voice Auto-Fill Button in Confirmed Dialect */}
+        {/* Continuous Hold-to-Talk or Tap Voice Auto-Fill Button in Confirmed Language */}
         <button
           type="button"
-          onClick={() => void handleVoiceFillRegistration()}
-          className={`mt-3 flex w-full items-center justify-center gap-2 rounded-xl border py-2.5 text-xs font-bold transition ${
+          onPointerDown={handleRegPointerDown}
+          onPointerUp={handleRegPointerUp}
+          onPointerCancel={handleRegPointerCancel}
+          onContextMenu={(e) => e.preventDefault()}
+          className={`mt-3 flex w-full select-none touch-none items-center justify-center gap-2 rounded-xl border py-3 text-xs font-bold transition ${
             isListeningReg
-              ? 'animate-pulse border-rose-300 bg-rose-600 text-white'
+              ? 'animate-pulse border-rose-300 bg-rose-600 text-white shadow-md'
               : 'border-indigo-200 bg-indigo-50 text-indigo-800 hover:bg-indigo-100'
           }`}
         >
           {isListeningReg ? <MicOff className="h-4 w-4" /> : <Mic className="h-4 w-4" />}
-          {isListeningReg ? 'Listening… Tap to stop' : regCopy.speakBtn}
+          {isHoldingReg
+            ? 'Holding & Listening Continuously… Release when done'
+            : isListeningReg
+              ? 'Listening… Tap to stop'
+              : `${regCopy.speakBtn} (Tap or Hold)`}
         </button>
 
-        {regTranscript && (
-          <p className="mt-1.5 text-center text-[11px] italic text-indigo-700">
-            “{regTranscript}”
-          </p>
-        )}
+        <VoiceWaveBar
+          isListening={isListeningReg}
+          liveTranscript={regTranscript}
+          activeLang={selectedLang}
+          isInterim={regIsInterim}
+          detectedDialect={detected}
+        />
 
         <form onSubmit={handleRegisterSubmit} className="mt-4 space-y-3">
           <div>

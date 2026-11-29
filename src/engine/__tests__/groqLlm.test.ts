@@ -141,6 +141,8 @@ describe('Groq GPT-OSS 20B Text-to-JSON Provider', () => {
             message: {
               content: JSON.stringify({
                 correctedTranscript: 'meri kirana ki dukaan hai',
+                nativeTranscript: 'मेरी किराना की दुकान है',
+                romanTranscript: 'meri kirana ki dukaan hai',
                 language: 'Hindi (Hinglish)',
                 languageCode: 'hi-IN',
                 dialect: 'North Indian Hinglish',

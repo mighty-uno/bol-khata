@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { detectLanguageAndDialect } from '../dialectDetector';
+import { getDualScriptTranscript } from '../scriptDisplay';
 import { WebSpeechSTTProvider } from '../sttProvider';
 
 describe('Real-Time Language & Dialect Detector', () => {
@@ -60,6 +61,17 @@ describe('Real-Time Language & Dialect Detector', () => {
     const devBengali = detectLanguageAndDialect('आमी तोमार भालोबाशी');
     expect(devBengali.language).toBe('Bengali');
     expect(devBengali.languageCode).toBe('bn-IN');
+  });
+
+  it('produces BOTH Native script and English/Roman text for live speech transcripts', () => {
+    const fromRoman = getDualScriptTranscript('Sajal ke naam 2 kilo chini udhar', 'hi-IN');
+    expect(fromRoman.nativeText).toContain('सजल');
+    expect(fromRoman.nativeText).toContain('चीनी');
+    expect(fromRoman.romanText).toBe('Sajal ke naam 2 kilo chini udhar');
+
+    const fromDev = getDualScriptTranscript('मेरी किराना की दुकान है', 'hi-IN');
+    expect(fromDev.nativeText).toBe('मेरी किराना की दुकान है');
+    expect(fromDev.romanText.toLowerCase()).toContain('kirana');
   });
 
   it('detects Indian English', () => {

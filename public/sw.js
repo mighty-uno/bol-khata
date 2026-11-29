@@ -1,4 +1,4 @@
-const CACHE_NAME = 'bol-khata-pwa-v2';
+const CACHE_NAME = 'bol-khata-pwa-v1';
 const APP_SHELL = ['/', '/index.html', '/manifest.webmanifest', '/icon.svg'];
 
 self.addEventListener('install', (event) => {
