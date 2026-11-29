@@ -13,8 +13,9 @@ const BAR_COUNT = 24;
 
 /**
  * Live audio wave animation + real-time streaming transcript + dialect/language badge.
- * Uses Web Audio API (AnalyserNode) for live microphone amplitude when listening,
- * with a smooth animated fallback wave if mic analyser isn't available.
+ * NOTE: Deliberately does NOT open a second `getUserMedia` mic stream, because Android Chrome
+ * and iOS Safari enforce exclusive microphone access — a second stream kills SpeechRecognition.
+ * Instead, animates smoothly at 60fps and boosts wave energy whenever live speech words arrive.
  */
 export function VoiceWaveBar({
   isListening,
@@ -24,6 +25,14 @@ export function VoiceWaveBar({
 }: VoiceWaveBarProps) {
   const [levels, setLevels] = useState<number[]>(() => Array(BAR_COUNT).fill(0.18));
   const rafRef = useRef<number | null>(null);
+  const energyRef = useRef(0.65);
+
+  // Surge wave amplitude whenever new spoken words arrive in real time
+  useEffect(() => {
+    if (isListening && liveTranscript) {
+      energyRef.current = 1.0;
+    }
+  }, [isListening, liveTranscript]);
 
   useEffect(() => {
     if (!isListening) {
@@ -32,83 +41,34 @@ export function VoiceWaveBar({
     }
 
     let cancelled = false;
-    let audioCtx: AudioContext | null = null;
-    let stream: MediaStream | null = null;
     let phase = 0;
 
-    const animateFallback = () => {
-      if (cancelled) return;
-      phase += 0.16;
-      const next = Array.from({ length: BAR_COUNT }, (_, i) => {
-        const centerWeight = 1 - Math.abs(i - BAR_COUNT / 2) / (BAR_COUNT / 2);
-        const wave = 0.35 + 0.55 * Math.abs(Math.sin(phase + i * 0.45));
-        return Math.max(0.15, Math.min(1, wave * (0.45 + 0.55 * centerWeight)));
-      });
-      setLevels(next);
-      rafRef.current = requestAnimationFrame(animateFallback);
-    };
+      const tick = () => {
+        if (cancelled) return;
+        phase += 0.14;
+        // Gently decay speech surge back to lively listening idle
+        energyRef.current = Math.max(0.55, energyRef.current * 0.96);
+        const energy = energyRef.current;
 
-    const startMicAnalyser = async () => {
-      if (
-        typeof navigator === 'undefined' ||
-        !navigator.mediaDevices?.getUserMedia ||
-        typeof window === 'undefined'
-      ) {
-        animateFallback();
-        return;
-      }
+        const next = Array.from({ length: BAR_COUNT }, (_, i) => {
+          const centerWeight = 1 - Math.abs(i - BAR_COUNT / 2) / (BAR_COUNT / 2);
+          const wave =
+            0.25 +
+            0.55 * Math.abs(Math.sin(phase + i * 0.42)) +
+            0.2 * Math.abs(Math.cos(phase * 1.6 - i * 0.31));
+          return Math.max(0.16, Math.min(1, wave * energy * (0.45 + 0.55 * centerWeight)));
+        });
+        setLevels(next);
+        rafRef.current = requestAnimationFrame(tick);
+      };
 
-      const AudioCtx =
-        window.AudioContext ||
-        (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
-      if (!AudioCtx) {
-        animateFallback();
-        return;
-      }
-
-      try {
-        stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-        if (cancelled) {
-          stream.getTracks().forEach((t) => t.stop());
-          return;
-        }
-        audioCtx = new AudioCtx();
-        const source = audioCtx.createMediaStreamSource(stream);
-        const analyser = audioCtx.createAnalyser();
-        analyser.fftSize = 64;
-        source.connect(analyser);
-
-        const dataArray = new Uint8Array(analyser.frequencyBinCount);
-        const tick = () => {
-          if (cancelled) return;
-          analyser.getByteFrequencyData(dataArray);
-          phase += 0.1;
-          const next = Array.from({ length: BAR_COUNT }, (_, i) => {
-            const bin = Math.floor((i / BAR_COUNT) * dataArray.length);
-            const micNorm = (dataArray[bin] ?? 0) / 255;
-            // Subtle idle pulse so wave stays visibly alive even during pauses
-            const idlePulse = 0.16 + 0.1 * Math.abs(Math.sin(phase + i * 0.4));
-            return Math.max(idlePulse, Math.min(1, micNorm * 1.25));
-          });
-          setLevels(next);
-          rafRef.current = requestAnimationFrame(tick);
-        };
         tick();
-      } catch {
-        // Fallback to smooth CSS/RAF wave animation if mic permission is pending or unavailable
-        animateFallback();
-      }
-    };
 
-    void startMicAnalyser();
-
-    return () => {
-      cancelled = true;
-      if (rafRef.current !== null) cancelAnimationFrame(rafRef.current);
-      if (stream) stream.getTracks().forEach((t) => t.stop());
-      if (audioCtx) void audioCtx.close().catch(() => {});
-    };
-  }, [isListening]);
+      return () => {
+        cancelled = true;
+        if (rafRef.current !== null) cancelAnimationFrame(rafRef.current);
+      };
+    }, [isListening]);
 
   if (!isListening && !liveTranscript) {
     return null;
@@ -119,12 +79,11 @@ export function VoiceWaveBar({
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2">
           <Radio
-            className={`h-4 w-4 ${
-              isListening ? 'animate-pulse text-rose-600' : 'text-emerald-600'
-            }`}
+            className={`h-4 w-4 ${isListening ? 'animate-pulse text-rose-600' : 'text-emerald-600'
+              }`}
           />
           <span className="text-xs font-bold uppercase tracking-wider text-slate-700">
-            {isListening ? 'Listening Live (Chrome Web Speech)' : 'Captured Speech'}
+            {isListening ? 'Listening Live' : 'Captured Speech'}
           </span>
         </div>
 
@@ -167,9 +126,8 @@ export function VoiceWaveBar({
           {isInterim ? 'Real-Time Transcript (Speaking…)' : 'Final Transcript'}
         </div>
         <p
-          className={`mt-1 text-base font-semibold ${
-            isInterim ? 'italic text-indigo-700' : 'text-slate-900'
-          }`}
+          className={`mt-1 text-base font-semibold ${isInterim ? 'italic text-indigo-700' : 'text-slate-900'
+            }`}
         >
           {liveTranscript ? (
             <>

@@ -79,23 +79,43 @@ export class WebSpeechSTTProvider implements STTProvider {
     return this.lang;
   }
 
+  private isMobileDevice(): boolean {
+    if (typeof navigator === 'undefined') return false;
+    return /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent);
+  }
+
   async start(callbacks: {
     onResult: (result: STTResult) => void;
     onError: (error: string) => void;
     onEnd: () => void;
     continuous?: boolean;
   }): Promise<void> {
+    if (typeof window !== 'undefined' && window.isSecureContext === false) {
+      callbacks.onError(
+        'Microphone requires HTTPS on mobile. Open the deployed HTTPS URL (e.g., Vercel) instead of HTTP.',
+      );
+      callbacks.onEnd();
+      return;
+    }
+
     const Ctor = this.getConstructor();
     if (!Ctor) {
       callbacks.onError(
-        'Chrome Web Speech API is not supported in this browser. Please use Google Chrome / Edge.',
+        'Browser Speech Recognition is not supported here. Switch STT to "Groq Whisper Large v3" in settings.',
       );
       callbacks.onEnd();
       return;
     }
 
     try {
-      this.stop();
+      if (this.recognition && this.isListening) {
+        try {
+          this.recognition.abort();
+        } catch {
+          // ignore
+        }
+      }
+      const isMobile = this.isMobileDevice();
       this.isContinuousMode = Boolean(callbacks.continuous);
       this.manualStop = false;
       this.accumulatedPrefix = '';
@@ -105,9 +125,11 @@ export class WebSpeechSTTProvider implements STTProvider {
       const launchSession = () => {
         const rec = new Ctor();
         rec.lang = this.lang;
-        rec.continuous = this.isContinuousMode;
+        // On Android Chrome, continuous=true causes duplicate/stalled recognition;
+        // keep continuous=false on mobile and let onend seamlessly restart if holding!
+        rec.continuous = isMobile ? false : this.isContinuousMode;
         rec.interimResults = true;
-        rec.maxAlternatives = 5;
+        rec.maxAlternatives = 1;
 
         rec.onresult = (event) => {
           try {
@@ -137,7 +159,6 @@ export class WebSpeechSTTProvider implements STTProvider {
 
             this.lastTranscript = fullTranscript;
 
-            // In continuous Hold-to-Talk mode, keep streaming as interim until user releases the button (stop())
             const isFinalEmission =
               !this.isContinuousMode &&
               finalText.trim().length > 0 &&
@@ -160,22 +181,26 @@ export class WebSpeechSTTProvider implements STTProvider {
 
         rec.onerror = (event) => {
           const code = event?.error ?? 'unknown';
-          // In continuous Hold-to-Talk mode, ignore transient no-speech timeouts while button is held
           if (this.isContinuousMode && !this.manualStop && code === 'no-speech') {
             return;
           }
           this.isListening = false;
           if (code === 'no-speech') {
             callbacks.onError('Koi awaaz nahi sunai di (timeout). Dubara bolein.');
-          } else if (code === 'not-allowed') {
-            callbacks.onError('Microphone permission denied. Please allow mic in Chrome.');
+          } else if (code === 'not-allowed' || code === 'service-not-allowed') {
+            callbacks.onError(
+              'Microphone permission blocked. Allow mic in browser settings or switch to Groq Whisper.',
+            );
+          } else if (code === 'audio-capture') {
+            callbacks.onError('Microphone busy or not found. Close other mic apps and tap again.');
+          } else if (code === 'network') {
+            callbacks.onError('Network error in speech service. Check internet or try again.');
           } else if (code !== 'aborted') {
             callbacks.onError(`Speech recognition error: ${code}`);
           }
         };
 
         rec.onend = () => {
-          // If user is still holding the button in continuous mode, seamlessly restart and keep accumulating
           if (this.isContinuousMode && !this.manualStop) {
             this.accumulatedPrefix = this.lastTranscript;
             try {
@@ -201,13 +226,14 @@ export class WebSpeechSTTProvider implements STTProvider {
 
         this.recognition = rec;
         this.isListening = true;
+        // Start synchronously inside user gesture for iOS Safari & Android Chrome
         rec.start();
       };
 
       launchSession();
     } catch (err) {
       this.isListening = false;
-      callbacks.onError(err instanceof Error ? err.message : 'Failed to start Chrome speech recognition');
+      callbacks.onError(err instanceof Error ? err.message : 'Failed to start speech recognition');
       callbacks.onEnd();
     }
   }

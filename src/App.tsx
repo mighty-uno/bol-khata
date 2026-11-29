@@ -85,7 +85,11 @@ export default function App() {
   const [onboardingDone, setOnboardingDone] = useState(false);
   const [version, setVersion] = useState(0);
   const [lang, setLang] = useState<SupportedLang>('hi-IN');
-  const [sttMode, setSttMode] = useState<'webspeech' | 'whisper'>('webspeech');
+  const [sttMode, setSttMode] = useState<'webspeech' | 'whisper'>(() => {
+    // Auto-select Groq Whisper if mobile browser doesn't support SpeechRecognition (e.g., Firefox Mobile / in-app browser)
+    const webStt = new WebSpeechSTTProvider('hi-IN');
+    return webStt.isSupported() ? 'webspeech' : 'whisper';
+  });
   const [isListening, setIsListening] = useState(false);
   const [isHoldToTalk, setIsHoldToTalk] = useState(false);
   const holdTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -696,30 +700,53 @@ export default function App() {
   };
 
   /**
-   * Supports BOTH quick tap (toggle) AND continuous press-and-hold (walkie-talkie continuous listening).
+   * Mobile-safe tap & press-and-hold:
+   * - Starts listening IMMEDIATELY on pointerDown (preserving synchronous mobile user-gesture token!).
+   * - If released quickly (< 350ms), stays in normal tap-to-speak mode (or stops if already listening).
+   * - If held (>= 350ms), releasing stops and submits the accumulated continuous transcript.
    */
-  const handleMicPointerDown = () => {
-    if (isListening) return;
-    isHoldingRef.current = false;
-    holdTimerRef.current = setTimeout(() => {
-      isHoldingRef.current = true;
-      ttsRef.current.cancel();
-      void startMicListening(true);
-    }, 280);
-  };
+  const pointerDownAtRef = useRef<number>(0);
+  const wasListeningOnDownRef = useRef<boolean>(false);
 
-  const handleMicPointerUp = () => {
-    if (holdTimerRef.current) {
-      clearTimeout(holdTimerRef.current);
-      holdTimerRef.current = null;
-    }
-    if (isHoldingRef.current) {
-      isHoldingRef.current = false;
+  const handleMicPointerDown = () => {
+    pointerDownAtRef.current = Date.now();
+    wasListeningOnDownRef.current = isListening;
+    if (isListening) {
+      // User tapped to stop active listening
       sttProvider.stop();
+      setIsListening(false);
       setIsHoldToTalk(false);
+      setIsInterim(false);
       return;
     }
-    void handleToggleMic();
+
+    ttsRef.current.cancel();
+    isHoldingRef.current = false;
+    // Start recognition SYNCHRONOUSLY inside pointerDown so iOS Safari & Android Chrome allow mic!
+    void startMicListening(false);
+
+    holdTimerRef.current = setTimeout(() => {
+      isHoldingRef.current = true;
+    setIsHoldToTalk(true);
+  }, 350);
+};
+
+const handleMicPointerUp = () => {
+  if (holdTimerRef.current) {
+    clearTimeout(holdTimerRef.current);
+    holdTimerRef.current = null;
+  }
+    if (wasListeningOnDownRef.current) {
+      wasListeningOnDownRef.current = false;
+      return;
+    }
+    // If user held >= 350ms (Hold-to-Talk), releasing stops and submits
+    if (isHoldingRef.current || Date.now() - pointerDownAtRef.current >= 350) {
+      isHoldingRef.current = false;
+      setIsHoldToTalk(false);
+      sttProvider.stop();
+    }
+    // Otherwise it was a quick tap: leave recognition running until they finish speaking!
   };
 
   const handleMicPointerCancel = () => {
@@ -729,8 +756,8 @@ export default function App() {
     }
     if (isHoldingRef.current) {
       isHoldingRef.current = false;
-      sttProvider.stop();
       setIsHoldToTalk(false);
+      sttProvider.stop();
     }
   };
 
