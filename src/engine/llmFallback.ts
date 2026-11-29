@@ -1,4 +1,10 @@
-import type { Customer, LLMStructuredOutput, Product, SupportedLang } from '../types/domain';
+import type {
+  ConversationContext,
+  Customer,
+  LLMStructuredOutput,
+  Product,
+  SupportedLang,
+} from '../types/domain';
 
 export interface GroqSpeechAnalysis {
   correctedTranscript: string;
@@ -101,6 +107,8 @@ const REGISTRATION_EXTRACT_SCHEMA = {
 export interface LLMExtractionContext {
   customers?: Customer[];
   products?: Product[];
+  /** Multi-turn conversation state & history so Groq never loses context across turns */
+  conversation?: ConversationContext;
 }
 
 export interface LLMFallbackProvider {
@@ -179,16 +187,39 @@ export function buildGroqSystemPrompt(context?: LLMExtractionContext): string {
     context?.products?.map((p) => `${p.name} (₹${p.pricePerUnit}/${p.unit})`).join(', ') ||
     'Chini, Atta, Chawal, Tel, Dal, Chai Patti, Doodh';
 
+  const conv = context?.conversation;
+  const contextLines: string[] = [];
+  if (conv?.activeCustomerName) {
+    contextLines.push(`- Active customer in current conversation: "${conv.activeCustomerName}".`);
+  }
+  if (conv?.lastIntent) {
+    contextLines.push(`- Previous intent in conversation: ${conv.lastIntent}.`);
+  }
+  if (conv?.lockedLang) {
+    contextLines.push(
+      `- Shopkeeper locked language: ${conv.lockedLang}${conv.lockedDialect ? ` (${conv.lockedDialect})` : ''}.`,
+    );
+  }
+  if (conv?.pendingDraft) {
+    const d = conv.pendingDraft;
+    contextLines.push(
+      `- Active pending draft awaiting confirmation/edit: intent=${d.intent}, customer=${d.customerName ?? 'null'}, amount=${d.amount ?? 'null'}, paymentType=${d.paymentType ?? 'null'}, items=${JSON.stringify(d.items ?? [])}, needsAmount=${Boolean(d.needsAmount)}.`,
+    );
+  }
+
   return [
     'You are the strict Text-to-JSON transaction parser for Bol Khata, an Indian Kirana voice ledger.',
-    'Shopkeepers speak in Hindi, Hinglish, Bhojpuri, Marathi, Tamil, Bengali, or Indian English, often with mid-sentence self-corrections ("nahi", "matlab", "sorry", "galti se", "cancel").',
+    'Shopkeepers speak in Hindi, Hinglish, Bhojpuri, Marathi, Tamil, Bengali, or Indian English, often with mid-sentence self-corrections ("nahi", "matlab", "sorry", "galti se", "cancel") and multi-turn follow-ups.',
     'Rules:',
     '1. Always honor the final corrected value when a mid-sentence retraction occurs (e.g. "500... nahi 400 rupaye" -> amount: 400; "2 kilo... nahi 3 kilo chini" -> quantity: 3).',
     '2. Record credit given as RECORD_UDHAR (paymentType: "UDHAR") and money received as RECORD_JAMA (paymentType: "CASH" or "UPI"). Use TODAY_SUMMARY_INQUIRY for today\'s credit/debit/sale/overall summary, PERIOD_SUMMARY_INQUIRY for last month, last year, specific month/year, or specific dates, and PENDING_USERS_INQUIRY for a list of users with pending receivables.',
     '3. Keep ambiguous or misspelled customer names faithful to what was heard if unsure between two customers (e.g. "Sejal" stays "Sejal" so local disambiguation triggers).',
     `4. Known shop customers: [${customerList}].`,
     `5. Known shop products: [${productList}]. If amount is omitted but item quantity is given, calculate amount from unit price if known, otherwise null.`,
-    '6. Output ONLY valid JSON conforming strictly to the provided schema.',
+    '6. MULTI-TURN CONTEXT & COREFERENCE: Use the conversation history and active context below to resolve pronouns ("usne", "uska", "uske", "unke", "unhone", "wo", "he", "she", "him", "her", "same", "उसने", "उनका", "ওর", "அவர்", "त्याने") to the active customer.',
+    '7. FOLLOW-UP & DRAFT EDITS: If the user asks a short follow-up (e.g. after checking Ramesh\'s balance they say "aur Suresh ka?" -> BALANCE_INQUIRY for Suresh; or "usne 100 diye" -> RECORD_JAMA for Ramesh ₹100; or after today\'s summary they say "aur pichle mahine ka?" -> PERIOD_SUMMARY_INQUIRY), preserve the conversational context. If an active pending draft exists and the user modifies one field (e.g. "nahi 400 karo", "udhar nahi jama tha", "naam Suresh tha"), return the FULL updated draft merging unchanged fields from the pending draft.',
+    ...(contextLines.length > 0 ? ['Current Conversation Context:', ...contextLines] : []),
+    '8. Output ONLY valid JSON conforming strictly to the provided schema.',
   ].join('\n');
 }
 
@@ -237,6 +268,14 @@ export class GroqGptOssProvider implements LLMFallbackProvider {
         headers['Authorization'] = `Bearer ${this.apiKey}`;
       }
 
+      const historyMessages = (context?.conversation?.history ?? [])
+        .slice(-8)
+        .filter((turn) => turn.content.trim().length > 0)
+        .map((turn) => ({
+          role: turn.role,
+          content: turn.content,
+        }));
+
       const body = {
         model: this.model,
         temperature: 0,
@@ -245,6 +284,7 @@ export class GroqGptOssProvider implements LLMFallbackProvider {
             role: 'system',
             content: buildGroqSystemPrompt(context),
           },
+          ...historyMessages,
           {
             role: 'user',
             content: clean,

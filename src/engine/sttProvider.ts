@@ -255,18 +255,39 @@ export interface WhisperConfig {
   endpointUrl: string;
   apiKey?: string;
   model?: 'whisper-large-v3' | 'indic-whisper' | string;
+  /** When true, omits forced `language` so Whisper Large v3 auto-detects spoken Indian language */
+  autoDetectLanguage?: boolean;
+}
+
+function pickSupportedAudioMime(): { mimeType: string; ext: string } {
+  if (typeof MediaRecorder === 'undefined' || typeof MediaRecorder.isTypeSupported !== 'function') {
+    return { mimeType: 'audio/webm', ext: 'webm' };
+  }
+  const candidates: Array<{ mimeType: string; ext: string }> = [
+    { mimeType: 'audio/webm;codecs=opus', ext: 'webm' },
+    { mimeType: 'audio/webm', ext: 'webm' },
+    { mimeType: 'audio/mp4', ext: 'm4a' },
+    { mimeType: 'audio/ogg;codecs=opus', ext: 'ogg' },
+  ];
+  for (const c of candidates) {
+    if (MediaRecorder.isTypeSupported(c.mimeType)) return c;
+  }
+  return { mimeType: '', ext: 'webm' };
 }
 
 /**
- * Fallback/Noisy-shop STTProvider ready to plug into open-source Whisper
- * (`whisper-large-v3` / `indic-whisper`) via Groq or a local HTTP endpoint.
+ * Primary Groq AI Audio Provider (`whisper-large-v3` via `/api/groq-stt`).
+ * Works reliably on mobile (iOS Safari + Android Chrome) and desktop without browser STT quirks.
  */
 export class WhisperSTTProvider implements STTProvider {
-  readonly name = 'WhisperSTT';
+  readonly name = 'Groq Whisper Large v3';
   private lang: SupportedLang;
   private config: WhisperConfig;
   private mediaRecorder: MediaRecorder | null = null;
   private activeStream: MediaStream | null = null;
+  private activeExt = 'webm';
+  private activeMime = 'audio/webm';
+  private maxRecordTimer: ReturnType<typeof setTimeout> | null = null;
 
   constructor(config: WhisperConfig, defaultLang: SupportedLang = 'hi-IN') {
     this.config = {
@@ -294,12 +315,14 @@ export class WhisperSTTProvider implements STTProvider {
 
   async transcribeBlob(audioBlob: Blob): Promise<STTResult> {
     const formData = new FormData();
-    formData.append('file', audioBlob, 'audio.webm');
+    formData.append('file', audioBlob, `audio.${this.activeExt}`);
     formData.append('model', this.config.model ?? 'whisper-large-v3');
-    formData.append('language', this.lang.split('-')[0]);
+    if (!this.config.autoDetectLanguage) {
+      formData.append('language', this.lang.split('-')[0]);
+    }
     formData.append(
       'prompt',
-      'Indian Kirana shop ledger in Hindi and Hinglish: kirana ki dukaan, udhar, jama, khata, rupaye, kilo, chini, atta, chawal, dal, tel, baaki, hisaab.',
+      'Indian Kirana shop ledger: kirana ki dukaan, udhar, jama, khata, rupaye, kilo, chini, atta, chawal, dal, tel, baaki, hisaab.',
     );
 
     const headers: Record<string, string> = {};
@@ -330,6 +353,7 @@ export class WhisperSTTProvider implements STTProvider {
     onResult: (result: STTResult) => void;
     onError: (error: string) => void;
     onEnd: () => void;
+    continuous?: boolean;
   }): Promise<void> {
     if (!this.isSupported()) {
       callbacks.onError('MediaRecorder not supported in this environment.');
@@ -341,7 +365,12 @@ export class WhisperSTTProvider implements STTProvider {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
       this.activeStream = stream;
       const chunks: BlobPart[] = [];
-      const recorder = new MediaRecorder(stream);
+      const picked = pickSupportedAudioMime();
+      this.activeMime = picked.mimeType || 'audio/webm';
+      this.activeExt = picked.ext;
+      const recorder = picked.mimeType
+        ? new MediaRecorder(stream, { mimeType: picked.mimeType })
+        : new MediaRecorder(stream);
       this.mediaRecorder = recorder;
 
       recorder.ondataavailable = (ev) => {
@@ -349,11 +378,19 @@ export class WhisperSTTProvider implements STTProvider {
       };
 
       recorder.onstop = async () => {
+        if (this.maxRecordTimer) {
+          clearTimeout(this.maxRecordTimer);
+          this.maxRecordTimer = null;
+        }
         try {
-          const blob = new Blob(chunks, { type: 'audio/webm' });
+          const blob = new Blob(chunks, { type: recorder.mimeType || this.activeMime });
+          if (blob.size < 400) {
+            callbacks.onError('Koi awaaz record nahi hui. Mic dabakar thoda saaf bolein.');
+            return;
+          }
           const result = await this.transcribeBlob(blob);
           if (!result.transcript) {
-            callbacks.onError('Empty transcription returned from Whisper.');
+            callbacks.onError('Koi awaaz samajh nahi aayi. Kripya dubara bolein.');
           } else {
             callbacks.onResult(result);
           }
@@ -366,6 +403,10 @@ export class WhisperSTTProvider implements STTProvider {
       };
 
       recorder.start();
+      // Safety cap (30s) so an unstopped tap-recording never leaks microphone indefinitely
+      this.maxRecordTimer = setTimeout(() => {
+        this.stop();
+      }, 30000);
     } catch (err) {
       this.cleanupStream();
       callbacks.onError(err instanceof Error ? err.message : 'Microphone access failed');
@@ -374,6 +415,10 @@ export class WhisperSTTProvider implements STTProvider {
   }
 
   stop(): void {
+    if (this.maxRecordTimer) {
+      clearTimeout(this.maxRecordTimer);
+      this.maxRecordTimer = null;
+    }
     if (this.mediaRecorder && this.mediaRecorder.state !== 'inactive') {
       try {
         this.mediaRecorder.stop();

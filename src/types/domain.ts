@@ -76,8 +76,6 @@ export type IntentType =
   | 'TODAY_SUMMARY_INQUIRY'
   | 'PERIOD_SUMMARY_INQUIRY'
   | 'PENDING_USERS_INQUIRY'
-  | 'TODAY_SUMMARY_INQUIRY'
-  | 'PENDING_USERS_INQUIRY'
   | 'LAST_PAYMENT_INQUIRY'
   | 'CUSTOMER_SELF_INQUIRY'
   | 'APPROVE_REMINDER'
@@ -85,6 +83,35 @@ export type IntentType =
   | 'CONFIRM_YES'
   | 'CONFIRM_NO'
   | 'UNKNOWN';
+
+export interface ConversationTurn {
+  role: 'user' | 'assistant';
+  content: string;
+  timestamp: string;
+  customerName?: string;
+  intent?: IntentType;
+}
+
+export interface ConversationContext {
+  /** Recent chronological user/assistant turns so the LLM never loses context */
+  history: ConversationTurn[];
+  /** Most recently discussed or transacted customer for pronoun resolution ("usne", "uska", "wo") */
+  activeCustomerName?: string | null;
+  /** Current pending draft awaiting confirmation, amount, or user correction ("nahi 400 karo") */
+  pendingDraft?: {
+    intent: IntentType;
+    customerName?: string;
+    amount?: number;
+    items?: Array<{ name: string; quantity: number; unit: string }>;
+    paymentType?: PaymentType;
+    needsAmount?: boolean;
+  } | null;
+  /** Most recent intent executed (helps resolve follow-ups like "aur pichle mahine ka?") */
+  lastIntent?: IntentType | null;
+  /** Locked shopkeeper language & dialect */
+  lockedLang?: SupportedLang;
+  lockedDialect?: string;
+}
 
 export type ConfidenceAction = 'AUTO_SELECT' | 'DISAMBIGUATE' | 'UNKNOWN';
 
@@ -174,13 +201,13 @@ export interface PipelineTrace {
   ttsConfirmation: {
     spokenText: string;
     status:
-      | 'AWAITING_CONFIRMATION'
-      | 'DISAMBIGUATING'
-      | 'NEEDS_CLARIFICATION'
-      | 'CONFIRMED'
-      | 'REJECTED'
-      | 'ANSWERED'
-      | 'QUEUED_OFFLINE';
+    | 'AWAITING_CONFIRMATION'
+    | 'DISAMBIGUATING'
+    | 'NEEDS_CLARIFICATION'
+    | 'CONFIRMED'
+    | 'REJECTED'
+    | 'ANSWERED'
+    | 'QUEUED_OFFLINE';
   };
 }
 

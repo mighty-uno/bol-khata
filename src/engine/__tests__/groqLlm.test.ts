@@ -167,4 +167,110 @@ describe('Groq GPT-OSS 20B Text-to-JSON Provider', () => {
     expect(res?.confirmationPrompt).toContain('Hindi Hinglish');
     expect(res?.registrationPrompt).toContain('dukaan');
   });
+
+  it('uses Groq LLM by default and forwards multi-turn conversation history + active customer context', async () => {
+    const ledger = createTestLedger();
+    const mockFetch = vi.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        choices: [
+          {
+            message: {
+              content: JSON.stringify({
+                intent: 'RECORD_JAMA',
+                customerName: 'Sajal',
+                items: [],
+                quantity: null,
+                unit: null,
+                amount: 100,
+                paymentType: 'CASH',
+              }),
+            },
+          },
+        ],
+      }),
+    });
+
+    const provider = new GroqGptOssProvider({
+      fetchFn: mockFetch as unknown as typeof fetch,
+    });
+
+    // Note: preferGroqTextToJson is NOT passed — LLM mode is default!
+    const { parsed } = await runSpeechPipeline('usne 100 rupaye de diye', {
+      customers: ledger.getCustomers(),
+      products: ledger.getProducts(),
+      llmFallback: provider,
+      isOnline: () => true,
+      conversation: {
+        activeCustomerName: 'Sajal',
+        lastIntent: 'BALANCE_INQUIRY',
+        lockedLang: 'hi-IN',
+        history: [
+          {
+            role: 'user',
+            content: 'Sajal ka kitna baki hai?',
+            timestamp: '2026-11-29T10:00:00Z',
+          },
+          {
+            role: 'assistant',
+            content: 'Sajal ka 400 rupaye baki hai.',
+            timestamp: '2026-11-29T10:00:02Z',
+            customerName: 'Sajal',
+            intent: 'BALANCE_INQUIRY',
+          },
+        ],
+      },
+    });
+
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+    const sentBody = JSON.parse(mockFetch.mock.calls[0][1].body);
+    // System prompt + 2 history turns + current user turn = 4 messages
+    expect(sentBody.messages).toHaveLength(4);
+    expect(sentBody.messages[0].content).toContain('Active customer in current conversation: "Sajal"');
+    expect(sentBody.messages[1]).toEqual({ role: 'user', content: 'Sajal ka kitna baki hai?' });
+    expect(sentBody.messages[2]).toEqual({
+      role: 'assistant',
+      content: 'Sajal ka 400 rupaye baki hai.',
+    });
+    expect(sentBody.messages[3]).toEqual({ role: 'user', content: 'usne 100 rupaye de diye' });
+
+    expect(parsed.usedLlmFallback).toBe(true);
+    expect(parsed.intent).toBe('RECORD_JAMA');
+    expect(parsed.customerName).toBe('Sajal');
+    expect(parsed.amount).toBe(100);
+  });
+
+  it('retains pronoun and follow-up context locally even when offline', async () => {
+    const ledger = createTestLedger();
+
+    // Pronoun coreference offline ("usne 150 rupaye jama kiye" -> Sajal)
+    const { parsed: jamaParsed } = await runSpeechPipeline('usne 150 rupaye jama kiye', {
+      customers: ledger.getCustomers(),
+      products: ledger.getProducts(),
+      isOnline: () => false,
+      conversation: {
+        activeCustomerName: 'Sajal',
+        lastIntent: 'BALANCE_INQUIRY',
+        history: [],
+      },
+    });
+    expect(jamaParsed.intent).toBe('RECORD_JAMA');
+    expect(jamaParsed.customerName).toBe('Sajal');
+    expect(jamaParsed.amount).toBe(150);
+
+    // Follow-up balance query offline ("aur Vikas ka?")
+    const { parsed: followUp } = await runSpeechPipeline('aur Vikas ka?', {
+      customers: ledger.getCustomers(),
+      products: ledger.getProducts(),
+      isOnline: () => false,
+      conversation: {
+        activeCustomerName: 'Sajal',
+        lastIntent: 'BALANCE_INQUIRY',
+        history: [],
+      },
+    });
+    expect(followUp.intent).toBe('BALANCE_INQUIRY');
+    expect(followUp.customerName).toBe('Vikas');
+  });
 });

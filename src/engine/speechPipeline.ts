@@ -1,5 +1,6 @@
 import type {
   ConfidenceAction,
+  ConversationContext,
   Customer,
   IntentType,
   ParsedIntent,
@@ -22,8 +23,10 @@ export interface PipelineOptions {
   products: Product[];
   awaitingConfirmation?: boolean;
   llmFallback?: LLMFallbackProvider;
-  /** When true and online, uses Groq GPT-OSS 20B for Text-to-JSON extraction before falling back to local rules */
+  /** Defaults to true when llmFallback is provided & online (Groq GPT-OSS 20B LLM-first mode) */
   preferGroqTextToJson?: boolean;
+  /** Multi-turn conversation history and active customer/draft context */
+  conversation?: ConversationContext;
   isOnline?: () => boolean;
   onQueueOfflineLlm?: (transcript: string) => void;
 }
@@ -90,6 +93,13 @@ const STOP_WORDS = new Set([
   'bhai',
   'ji',
 ]);
+
+const COREF_PRONOUN_REGEX =
+  /\b(usne|uska|uske|uski|usko|unke|unka|unki|unko|unhone|wo|woh|he|she|him|her|his|their|they|same|usi)\b|उसने|उसका|उसके|उसकी|उसको|उनका|उनके|उनको|उन्होंने/i;
+
+function isFollowUpQueryWithoutKeyword(cleaned: string): boolean {
+  return /^(?:aur|and|what about|how about|ab|phir|fir)\b/i.test(cleaned.trim());
+}
 
 function normalizeUnit(raw: string): string {
   const u = raw.toLowerCase();
@@ -316,8 +326,9 @@ export async function runSpeechPipeline(
   let queuedOfflineLlm = false;
 
   const online = options.isOnline ? options.isOnline() : true;
+  const preferLlm = options.preferGroqTextToJson !== false;
   const shouldUseGroqPrimary =
-    Boolean(options.preferGroqTextToJson) &&
+    preferLlm &&
     online &&
     Boolean(options.llmFallback) &&
     safeRaw.length > 0 &&
@@ -328,6 +339,7 @@ export async function runSpeechPipeline(
     const groqOut = await options.llmFallback.extractStructuredIntent(safeRaw, {
       customers: options.customers,
       products: options.products,
+      conversation: options.conversation,
     });
     if (groqOut && groqOut.intent !== 'UNKNOWN') {
       usedLlmFallback = true;
@@ -368,6 +380,53 @@ export async function runSpeechPipeline(
     }
   }
 
+  // Local/offline conversational continuity when LLM didn't run or returned UNKNOWN
+  const conv = options.conversation;
+  if (intent === 'UNKNOWN' && conv) {
+    // Follow-up period query after a summary inquiry: e.g. "aur pichle mahine ka?"
+    if (
+      (conv.lastIntent === 'TODAY_SUMMARY_INQUIRY' ||
+        conv.lastIntent === 'PERIOD_SUMMARY_INQUIRY' ||
+        conv.lastIntent === 'TODAY_UDHAR_INQUIRY') &&
+      /\b(last\s+month|pichle\s+mahine|this\s+month|is\s+mahine|last\s+year|pichle\s+saal|this\s+year|is\s+saal|last\s+week|pichle\s+hafte|yesterday|january|february|march|april|may|june|july|august|september|october|november|december|20\d{2})\b/i.test(
+        cleaned,
+      )
+    ) {
+      intent = 'PERIOD_SUMMARY_INQUIRY';
+    } else if (
+      conv.lastIntent === 'BALANCE_INQUIRY' &&
+      isFollowUpQueryWithoutKeyword(cleaned)
+    ) {
+      const followUpToken = extractCustomerToken(
+        cleaned.replace(/^(?:aur|and|what about|how about|ab|phir|fir)\s+/i, ''),
+      );
+      if (followUpToken) {
+        intent = 'BALANCE_INQUIRY';
+        customerMatch = matchCustomer(followUpToken, options.customers);
+        customerName =
+          customerMatch.action === 'AUTO_SELECT' && customerMatch.bestMatch
+            ? customerMatch.bestMatch.entity.name
+            : followUpToken;
+      }
+    } else if (
+      conv.pendingDraft &&
+      (conv.pendingDraft.intent === 'RECORD_UDHAR' || conv.pendingDraft.intent === 'RECORD_JAMA') &&
+      amount &&
+      amount > 0
+    ) {
+      // Mid-draft amount correction: e.g., "nahi 400 karo"
+      intent = conv.pendingDraft.intent;
+      paymentType = conv.pendingDraft.paymentType ?? (intent === 'RECORD_JAMA' ? 'CASH' : 'UDHAR');
+      if (conv.pendingDraft.customerName) {
+        customerMatch = matchCustomer(conv.pendingDraft.customerName, options.customers);
+        customerName =
+          customerMatch.action === 'AUTO_SELECT' && customerMatch.bestMatch
+            ? customerMatch.bestMatch.entity.name
+            : conv.pendingDraft.customerName;
+      }
+    }
+  }
+
   const needsCustomer =
     intent === 'RECORD_UDHAR' ||
     intent === 'RECORD_JAMA' ||
@@ -375,217 +434,239 @@ export async function runSpeechPipeline(
     intent === 'LAST_PAYMENT_INQUIRY';
 
   if (needsCustomer && !customerMatch) {
-    const token = extractCustomerToken(cleaned);
-    if (token) {
-      customerMatch = matchCustomer(token, options.customers);
-      if (customerMatch.action === 'AUTO_SELECT' && customerMatch.bestMatch) {
-        customerName = customerMatch.bestMatch.entity.name;
-      } else {
-        customerName = token;
-      }
-    }
-  }
-
-  if (intent === 'RECORD_UDHAR') {
-    if (items.length === 0) {
-      items = extractItems(cleaned, options.products);
-    }
-    // Auto-calculate amount from matched product prices if not explicitly spoken
-    if (!amount && items.length > 0) {
-      const calc = items.reduce((sum, it) => {
-        if (it.unitPrice) return sum + it.unitPrice * it.quantity;
-        return sum;
-      }, 0);
-      if (calc > 0) amount = Math.round(calc);
-    }
-  }
-
-  // Decide overall confidence & action
-  let overallConfidence = 0.95;
-  let action: ConfidenceAction = 'AUTO_SELECT';
-  let disambiguationPrompt: string | undefined;
-
-  if (intent === 'UNKNOWN') {
-    overallConfidence = 0.2;
-    action = 'UNKNOWN';
-  } else if (needsCustomer) {
-    if (!customerMatch) {
-      overallConfidence = 0.3;
-      action = 'UNKNOWN';
-      disambiguationPrompt = 'Customer ka naam samajh nahi aaya. Kripya dubara bolein.';
-    } else {
-      overallConfidence = customerMatch.confidence;
-      action = customerMatch.action;
-      disambiguationPrompt = customerMatch.disambiguationPrompt;
-    }
-
-    // Check product disambiguation ONLY if we have products in catalog and there's a close ambiguity (50-85%)
-    // If an item isn't in the stock catalog yet, allow recording it by spoken name and ask for amount if missing!
-    if (action === 'AUTO_SELECT' && items.length > 0 && options.products.length > 0) {
-      const ambigItem = items.find((i) => i.action === 'DISAMBIGUATE');
-      if (ambigItem) {
-        overallConfidence = Math.min(overallConfidence, ambigItem.confidence);
-        action = ambigItem.action;
-        disambiguationPrompt =
-          ambigItem.candidates && ambigItem.candidates.length >= 2
-            ? `Kya aapko ${ambigItem.candidates[0].entity.name} likhna hai, ya ${ambigItem.candidates[1].entity.name}?`
-            : `"${ambigItem.rawName}" item clear bolein?`;
-      }
-    }
-
-    // Check missing amount for transaction -> ask shopkeeper for the amount to add
-    if (
-      (intent === 'RECORD_UDHAR' || intent === 'RECORD_JAMA') &&
-      action === 'AUTO_SELECT' &&
-      (!amount || amount <= 0)
-    ) {
-      const itemSummary =
-        items.length > 0
-          ? items.map((it) => `${it.quantity} ${it.unit} ${it.productName}`).join(', ')
-          : '';
-      disambiguationPrompt = itemSummary
-        ? `${customerName ?? 'Customer'} ke ${itemSummary} ke kitne rupaye likhne hain?`
-        : `${customerName ?? 'Customer'} ke kitne rupaye ${intent === 'RECORD_JAMA' ? 'jama' : 'udhar'} likhne hain?`;
-    }
-  }
-
-  // LLM Fallback when rule-based + phonetic matching fails completely
-  if (action === 'UNKNOWN' && intent === 'UNKNOWN' && safeRaw.length > 0) {
-    if (!online) {
-      queuedOfflineLlm = true;
-      options.onQueueOfflineLlm?.(safeRaw);
-      disambiguationPrompt =
-        'Internet band hai (Offline Mode). Local phonetic match nahi mila — request queue kar di gayi hai, kripya saaf bolein.';
-    } else if (options.llmFallback && !usedLlmFallback) {
-      const llmRes = await options.llmFallback.extractStructuredIntent(safeRaw, {
-        customers: options.customers,
-        products: options.products,
-      });
-      if (llmRes && llmRes.intent !== 'UNKNOWN') {
-        usedLlmFallback = true;
-        llmModel = options.llmFallback.model;
-        llmJson = llmRes;
-        intent = llmRes.intent;
-        if (llmRes.customerName) {
-          customerMatch = matchCustomer(llmRes.customerName, options.customers);
-          customerName = customerMatch.bestMatch?.entity.name ?? llmRes.customerName;
-          action = customerMatch.action;
-          overallConfidence = customerMatch.confidence;
+        // Check pronoun coreference first ("usne 100 diye", "uska kitna baki hai")
+        if (COREF_PRONOUN_REGEX.test(safeRaw) && conv?.activeCustomerName) {
+          customerMatch = matchCustomer(conv.activeCustomerName, options.customers);
+          customerName =
+            customerMatch.action === 'AUTO_SELECT' && customerMatch.bestMatch
+              ? customerMatch.bestMatch.entity.name
+              : conv.activeCustomerName;
+        } else {
+          const token = extractCustomerToken(cleaned);
+          if (token && !COREF_PRONOUN_REGEX.test(token)) {
+            customerMatch = matchCustomer(token, options.customers);
+            if (customerMatch.action === 'AUTO_SELECT' && customerMatch.bestMatch) {
+              customerName = customerMatch.bestMatch.entity.name;
+            } else {
+              customerName = token;
+            }
+          } else if (conv?.pendingDraft?.customerName) {
+            customerMatch = matchCustomer(conv.pendingDraft.customerName, options.customers);
+            customerName =
+              customerMatch.action === 'AUTO_SELECT' && customerMatch.bestMatch
+                ? customerMatch.bestMatch.entity.name
+                : conv.pendingDraft.customerName;
+          } else if (conv?.activeCustomerName) {
+            customerMatch = matchCustomer(conv.activeCustomerName, options.customers);
+            customerName =
+              customerMatch.action === 'AUTO_SELECT' && customerMatch.bestMatch
+                ? customerMatch.bestMatch.entity.name
+                : conv.activeCustomerName;
+          }
         }
-        if (llmRes.amount) amount = llmRes.amount;
-        if (llmRes.paymentType) paymentType = llmRes.paymentType;
       }
+
+      if (intent === 'RECORD_UDHAR') {
+        if (items.length === 0) {
+          items = extractItems(cleaned, options.products);
+        }
+        // Auto-calculate amount from matched product prices if not explicitly spoken
+        if (!amount && items.length > 0) {
+          const calc = items.reduce((sum, it) => {
+            if (it.unitPrice) return sum + it.unitPrice * it.quantity;
+            return sum;
+          }, 0);
+          if (calc > 0) amount = Math.round(calc);
+        }
+      }
+
+      // Decide overall confidence & action
+      let overallConfidence = 0.95;
+      let action: ConfidenceAction = 'AUTO_SELECT';
+      let disambiguationPrompt: string | undefined;
+
+      if (intent === 'UNKNOWN') {
+        overallConfidence = 0.2;
+        action = 'UNKNOWN';
+      } else if (needsCustomer) {
+        if (!customerMatch) {
+          overallConfidence = 0.3;
+          action = 'UNKNOWN';
+          disambiguationPrompt = 'Customer ka naam samajh nahi aaya. Kripya dubara bolein.';
+        } else {
+          overallConfidence = customerMatch.confidence;
+          action = customerMatch.action;
+          disambiguationPrompt = customerMatch.disambiguationPrompt;
+        }
+
+        // Check product disambiguation ONLY if we have products in catalog and there's a close ambiguity (50-85%)
+        // If an item isn't in the stock catalog yet, allow recording it by spoken name and ask for amount if missing!
+        if (action === 'AUTO_SELECT' && items.length > 0 && options.products.length > 0) {
+          const ambigItem = items.find((i) => i.action === 'DISAMBIGUATE');
+          if (ambigItem) {
+            overallConfidence = Math.min(overallConfidence, ambigItem.confidence);
+            action = ambigItem.action;
+            disambiguationPrompt =
+              ambigItem.candidates && ambigItem.candidates.length >= 2
+                ? `Kya aapko ${ambigItem.candidates[0].entity.name} likhna hai, ya ${ambigItem.candidates[1].entity.name}?`
+                : `"${ambigItem.rawName}" item clear bolein?`;
+          }
+        }
+
+        // Check missing amount for transaction -> ask shopkeeper for the amount to add
+        if (
+          (intent === 'RECORD_UDHAR' || intent === 'RECORD_JAMA') &&
+          action === 'AUTO_SELECT' &&
+          (!amount || amount <= 0)
+        ) {
+          const itemSummary =
+            items.length > 0
+              ? items.map((it) => `${it.quantity} ${it.unit} ${it.productName}`).join(', ')
+              : '';
+          disambiguationPrompt = itemSummary
+            ? `${customerName ?? 'Customer'} ke ${itemSummary} ke kitne rupaye likhne hain?`
+            : `${customerName ?? 'Customer'} ke kitne rupaye ${intent === 'RECORD_JAMA' ? 'jama' : 'udhar'} likhne hain?`;
+        }
+      }
+
+      // LLM Fallback when rule-based + phonetic matching fails completely
+      if (action === 'UNKNOWN' && intent === 'UNKNOWN' && safeRaw.length > 0) {
+        if (!online) {
+          queuedOfflineLlm = true;
+          options.onQueueOfflineLlm?.(safeRaw);
+          disambiguationPrompt =
+            'Internet band hai (Offline Mode). Local phonetic match nahi mila — request queue kar di gayi hai, kripya saaf bolein.';
+        } else if (options.llmFallback && !usedLlmFallback) {
+          const llmRes = await options.llmFallback.extractStructuredIntent(safeRaw, {
+            customers: options.customers,
+            products: options.products,
+            conversation: options.conversation,
+          });
+          if (llmRes && llmRes.intent !== 'UNKNOWN') {
+            usedLlmFallback = true;
+            llmModel = options.llmFallback.model;
+            llmJson = llmRes;
+            intent = llmRes.intent;
+            if (llmRes.customerName) {
+              customerMatch = matchCustomer(llmRes.customerName, options.customers);
+              customerName = customerMatch.bestMatch?.entity.name ?? llmRes.customerName;
+              action = customerMatch.action;
+              overallConfidence = customerMatch.confidence;
+            }
+            if (llmRes.amount) amount = llmRes.amount;
+            if (llmRes.paymentType) paymentType = llmRes.paymentType;
+          }
+        }
+      }
+
+      const isTransactionIntent = intent === 'RECORD_UDHAR' || intent === 'RECORD_JAMA';
+      const needsProfileCreation =
+        isTransactionIntent && customerMatch !== null && customerMatch.action === 'UNKNOWN';
+      const needsAmount =
+        isTransactionIntent &&
+        !needsProfileCreation &&
+        action === 'AUTO_SELECT' &&
+        (!amount || amount <= 0);
+      const hasDuplicateNames =
+        customerMatch !== null &&
+        customerMatch.action === 'DISAMBIGUATE' &&
+        customerMatch.candidates.length >= 2 &&
+        customerMatch.candidates[1].score >= 0.88;
+
+      const parsed: ParsedIntent = {
+        intent,
+        rawTranscript: safeRaw,
+        cleanedTranscript: cleaned,
+        retractions: retractionRes.retractions,
+        customerMatch,
+        customerName,
+        items,
+        quantity: items[0]?.quantity,
+        unit: items[0]?.unit,
+        amount,
+        paymentType,
+        promiseText: intent === 'LOG_PROMISE' ? normalizeScript(safeRaw) : undefined,
+        overallConfidence,
+        action,
+        needsProfileCreation,
+        needsAmount,
+        hasDuplicateNames,
+        disambiguationPrompt,
+        usedLlmFallback,
+        llmModel,
+        llmJson,
+        queuedOfflineLlm,
+      };
+
+      // Build PipelineTrace for the live on-screen visualizer
+      let spokenText = '';
+      let ttsStatus: PipelineTrace['ttsConfirmation']['status'] = 'ANSWERED';
+
+      if (queuedOfflineLlm) {
+        spokenText = disambiguationPrompt ?? 'Offline mode: queued.';
+        ttsStatus = 'QUEUED_OFFLINE';
+      } else if (needsAmount) {
+        spokenText = disambiguationPrompt ?? 'Kitne rupaye likhne hain?';
+        ttsStatus = 'NEEDS_CLARIFICATION';
+      } else if (action === 'DISAMBIGUATE') {
+        spokenText = disambiguationPrompt ?? 'Kripya naam clear bolein.';
+        ttsStatus = 'DISAMBIGUATING';
+      } else if (action === 'UNKNOWN') {
+        spokenText = disambiguationPrompt ?? 'Samajh nahi aaya, kripya dubara bolein.';
+        ttsStatus = 'NEEDS_CLARIFICATION';
+      } else if (parsed.intent === 'RECORD_UDHAR' || parsed.intent === 'RECORD_JAMA') {
+        spokenText = buildConfirmationPrompt(parsed);
+        ttsStatus = 'AWAITING_CONFIRMATION';
+      } else if (parsed.intent === 'CONFIRM_YES') {
+        spokenText = 'Entry khate mein darj kar di gayi hai.';
+        ttsStatus = 'CONFIRMED';
+      } else if (parsed.intent === 'CONFIRM_NO') {
+        spokenText = 'Theek hai, entry cancel kar di gayi hai.';
+        ttsStatus = 'REJECTED';
+      } else {
+        spokenText = 'Query process ho gayi hai.';
+        ttsStatus = 'ANSWERED';
+      }
+
+      const trace: PipelineTrace = {
+        id: `trace_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        timestamp: new Date().toISOString(),
+        rawTranscript: safeRaw,
+        fumbleFix: {
+          cleanedTranscript: cleaned,
+          retractions: retractionRes.retractions,
+          customerMatchSummary: customerMatch
+            ? `${customerMatch.query} -> ${customerMatch.bestMatch?.entity.name ?? 'None'} (${Math.round(
+              customerMatch.confidence * 100,
+            )}%)`
+            : 'N/A',
+          itemMatchSummary:
+            items.length > 0
+              ? items
+                .map(
+                  (i) =>
+                    `${i.quantity} ${i.unit} ${i.rawName} -> ${i.productName} (${Math.round(
+                      i.confidence * 100,
+                    )}%)`,
+                )
+                .join(', ')
+              : 'N/A',
+          confidence: Math.round(overallConfidence * 100),
+          action,
+          usedLlmFallback,
+          llmModel,
+          llmJson,
+          queuedOfflineLlm,
+        },
+        ledgerHash:
+          parsed.intent === 'RECORD_UDHAR' || parsed.intent === 'RECORD_JAMA'
+            ? 'PENDING_CONFIRMATION'
+            : 'QUERY_ONLY',
+        ttsConfirmation: {
+          spokenText,
+          status: ttsStatus,
+        },
+      };
+
+      return { parsed, trace };
     }
-  }
-
-  const isTransactionIntent = intent === 'RECORD_UDHAR' || intent === 'RECORD_JAMA';
-  const needsProfileCreation =
-    isTransactionIntent && customerMatch !== null && customerMatch.action === 'UNKNOWN';
-  const needsAmount =
-    isTransactionIntent &&
-    !needsProfileCreation &&
-    action === 'AUTO_SELECT' &&
-    (!amount || amount <= 0);
-  const hasDuplicateNames =
-    customerMatch !== null &&
-    customerMatch.action === 'DISAMBIGUATE' &&
-    customerMatch.candidates.length >= 2 &&
-    customerMatch.candidates[1].score >= 0.88;
-
-  const parsed: ParsedIntent = {
-    intent,
-    rawTranscript: safeRaw,
-    cleanedTranscript: cleaned,
-    retractions: retractionRes.retractions,
-    customerMatch,
-    customerName,
-    items,
-    quantity: items[0]?.quantity,
-    unit: items[0]?.unit,
-    amount,
-    paymentType,
-    promiseText: intent === 'LOG_PROMISE' ? normalizeScript(safeRaw) : undefined,
-    overallConfidence,
-    action,
-    needsProfileCreation,
-    needsAmount,
-    hasDuplicateNames,
-    disambiguationPrompt,
-    usedLlmFallback,
-    llmModel,
-    llmJson,
-    queuedOfflineLlm,
-  };
-
-  // Build PipelineTrace for the live on-screen visualizer
-  let spokenText = '';
-  let ttsStatus: PipelineTrace['ttsConfirmation']['status'] = 'ANSWERED';
-
-  if (queuedOfflineLlm) {
-    spokenText = disambiguationPrompt ?? 'Offline mode: queued.';
-    ttsStatus = 'QUEUED_OFFLINE';
-  } else if (needsAmount) {
-    spokenText = disambiguationPrompt ?? 'Kitne rupaye likhne hain?';
-    ttsStatus = 'NEEDS_CLARIFICATION';
-  } else if (action === 'DISAMBIGUATE') {
-    spokenText = disambiguationPrompt ?? 'Kripya naam clear bolein.';
-    ttsStatus = 'DISAMBIGUATING';
-  } else if (action === 'UNKNOWN') {
-    spokenText = disambiguationPrompt ?? 'Samajh nahi aaya, kripya dubara bolein.';
-    ttsStatus = 'NEEDS_CLARIFICATION';
-  } else if (parsed.intent === 'RECORD_UDHAR' || parsed.intent === 'RECORD_JAMA') {
-    spokenText = buildConfirmationPrompt(parsed);
-    ttsStatus = 'AWAITING_CONFIRMATION';
-  } else if (parsed.intent === 'CONFIRM_YES') {
-    spokenText = 'Entry khate mein darj kar di gayi hai.';
-    ttsStatus = 'CONFIRMED';
-  } else if (parsed.intent === 'CONFIRM_NO') {
-    spokenText = 'Theek hai, entry cancel kar di gayi hai.';
-    ttsStatus = 'REJECTED';
-  } else {
-    spokenText = 'Query process ho gayi hai.';
-    ttsStatus = 'ANSWERED';
-  }
-
-  const trace: PipelineTrace = {
-    id: `trace_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-    timestamp: new Date().toISOString(),
-    rawTranscript: safeRaw,
-    fumbleFix: {
-      cleanedTranscript: cleaned,
-      retractions: retractionRes.retractions,
-      customerMatchSummary: customerMatch
-        ? `${customerMatch.query} -> ${customerMatch.bestMatch?.entity.name ?? 'None'} (${Math.round(
-            customerMatch.confidence * 100,
-          )}%)`
-        : 'N/A',
-      itemMatchSummary:
-        items.length > 0
-          ? items
-              .map(
-                (i) =>
-                  `${i.quantity} ${i.unit} ${i.rawName} -> ${i.productName} (${Math.round(
-                    i.confidence * 100,
-                  )}%)`,
-              )
-              .join(', ')
-          : 'N/A',
-      confidence: Math.round(overallConfidence * 100),
-      action,
-      usedLlmFallback,
-      llmModel,
-      llmJson,
-      queuedOfflineLlm,
-    },
-    ledgerHash:
-      parsed.intent === 'RECORD_UDHAR' || parsed.intent === 'RECORD_JAMA'
-        ? 'PENDING_CONFIRMATION'
-        : 'QUERY_ONLY',
-    ttsConfirmation: {
-      spokenText,
-      status: ttsStatus,
-    },
-  };
-
-  return { parsed, trace };
-}
