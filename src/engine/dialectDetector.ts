@@ -41,6 +41,7 @@ const ROMAN_DIALECT_RULES: DialectRule[] = [
     languageCode: 'ta-IN',
     patterns: [
       /\b(evlo|evvalavu|enna|anna|akka|kudunga|pottukonga|kanakku|irukku|baakki|panam|kadan)\b/i,
+      /(वणक्कम|एवलो|इरुक्कु|कनक्कु|कुडुंगा|कडै|नंद्री)/,
     ],
   },
   {
@@ -48,7 +49,8 @@ const ROMAN_DIALECT_RULES: DialectRule[] = [
     language: 'Bengali',
     languageCode: 'bn-IN',
     patterns: [
-      /\b(koto|taka|baki\s+ache|ache|likhe\s+din|dilam|nilam|amar|hishab|dokan)\b/i,
+      /\b(koto|taka|baki\s+ache|ache|likhe\s+din|dilam|nilam|amar|hishab|dokan|ami|tomar|tomake|bhalobashi)\b/i,
+      /(आमी|आमि|आमार|तोमार|तोमाके|भालोबाशी|भालोबासी|भालो|टाका|कोतो|आछे|दोकान|बोलछेन|कोरुन)/,
     ],
   },
 ];

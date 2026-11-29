@@ -55,6 +55,11 @@ describe('Real-Time Language & Dialect Detector', () => {
     const banglish = detectLanguageAndDialect('Dada amar koto taka baki ache?');
     expect(banglish.language).toBe('Bengali');
     expect(banglish.dialect).toBe('Banglish / Bengali-accented');
+
+    // Bengali phonetically transcribed into Devanagari by Chrome hi-IN ASR
+    const devBengali = detectLanguageAndDialect('आमी तोमार भालोबाशी');
+    expect(devBengali.language).toBe('Bengali');
+    expect(devBengali.languageCode).toBe('bn-IN');
   });
 
   it('detects Indian English', () => {
